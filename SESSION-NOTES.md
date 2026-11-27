@@ -28,7 +28,7 @@
 
 ## What's next
 
-- Clay hand-tests the AX-based build (installed 2026-11-27): `x`, `j`, `x`, then `e` should archive exactly the two checked rows; same for `v` into a mailbox, which must leave the Inbox. Also try `v` with nothing checked.
+- Clay confirmed on 2026-11-27: `x` turns messages gray and `Esc` restores their flags, `x`+`e` archives with no gray left, and the panel sits behind other apps. Not yet confirmed: `s` on checked messages (the ⚑ marker), and `v` with nothing checked.
 - Untested: collapsed conversations in the AX table, and checked rows that have scrolled out of view. `AXRows` should include off-screen rows, but that hasn't been checked.
 - Run the full new-user flow once and watch the setup window end to end. It has never been seen on screen, because the permission was already granted on the dev Mac.
   ```
