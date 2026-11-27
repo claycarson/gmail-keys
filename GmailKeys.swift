@@ -60,10 +60,10 @@ func runAppleScript(_ source: String) {
 
 /// Runs AppleScript with arguments (read by `on run argv`) and returns its output.
 /// Blocks, so call it off the main thread.
-func runAppleScriptCapturing(_ source: String, args: [String] = []) -> String {
+func runAppleScriptCapturing(_ source: String, args: [String] = [], sourceForm: Bool = false) -> String {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    p.arguments = ["-"] + args
+    p.arguments = (sourceForm ? ["-ss"] : []) + ["-"] + args
     let input = Pipe(), output = Pipe()
     p.standardInput = input
     p.standardOutput = output
@@ -108,6 +108,7 @@ tell application "Mail"
         "e archive    # delete    ! junk" & return & ¬
         "r reply    a reply all    f forward" & return & ¬
         "c new message    s flag" & return & ¬
+        "x check a message, then j / k to move on (esc clears)" & return & ¬
         "I / U read / unread    / search    z undo" & return & ¬
         "v move to mailbox (type to filter)" & return & ¬
         "g i / t / d / j / #   Inbox / Sent / Drafts / Junk / Trash" & return & return & ¬
@@ -410,6 +411,149 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
 
 var picker: MovePicker?
 
+// MARK: - x: check messages, Gmail style
+//
+// Mail has one selection and no separate cursor, so Gmail Keys keeps the
+// checked list itself and shows checked + cursor as Mail's selection.
+// Actions (e # ! v s I U) apply to the checked messages only.
+
+let selectionQueue = DispatchQueue(label: "gmailkeys.selection")   // owns `checked` and `cursorRef`
+var checked: [String] = []     // AppleScript references to the checked messages
+var cursorRef: String?         // the message j / k are on
+var checking = false           // main-thread mirror of !checked.isEmpty
+
+// `message id` is also a property name in Mail's dictionary, so references
+// are rebuilt with the raw class code to compile unambiguously.
+let refPattern = try! NSRegularExpression(
+    pattern: #"message id (\d+) of (mailbox "(?:[^"\\]|\\.)*"(?: of account id "[^"]+")?)"#)
+
+func readSelection() -> [String] {
+    let out = runAppleScriptCapturing(
+        "tell application \"Mail\" to return selected messages of message viewer 1", sourceForm: true)
+    let ns = out as NSString
+    return refPattern.matches(in: out, range: NSRange(location: 0, length: ns.length)).map {
+        "«class mssg» id \(ns.substring(with: $0.range(at: 1))) of \(ns.substring(with: $0.range(at: 2)))"
+    }
+}
+
+func setSelection(_ refs: [String]) {
+    guard !refs.isEmpty else { return }
+    _ = runAppleScriptCapturing(
+        "tell application \"Mail\" to set selected messages of message viewer 1 to {\(refs.joined(separator: ", "))}")
+}
+
+/// Call on selectionQueue.
+func publishChecks() {
+    let n = checked.count
+    DispatchQueue.main.async {
+        checking = n > 0
+        if n > 0 { checkHUD.show(count: n) } else { checkHUD.hide() }
+    }
+}
+
+/// Call on selectionQueue.
+func dropChecks() {
+    checked = []
+    cursorRef = nil
+    publishChecks()
+}
+
+func toggleCheck() {
+    selectionQueue.async {
+        let sel = readSelection()
+        guard !sel.isEmpty else { return }
+        if !checked.isEmpty && !Set(checked).isSubset(of: Set(sel)) { checked = [] }   // selection changed under us
+        if checked.isEmpty && sel.count > 1 {
+            checked = sel            // a selection made with the mouse becomes the checked list
+            cursorRef = sel.last
+            publishChecks()
+            return
+        }
+        guard let cur = sel.first(where: { !checked.contains($0) }) ?? cursorRef ?? sel.first else { return }
+        cursorRef = cur
+        if let i = checked.firstIndex(of: cur) { checked.remove(at: i) } else { checked.append(cur) }
+        if checked.isEmpty { cursorRef = nil }
+        publishChecks()
+    }
+}
+
+/// j / k while messages are checked: move the cursor, keep the checked ones selected.
+func moveCursor(_ key: CGKeyCode) {
+    selectionQueue.async {
+        guard !checked.isEmpty, let cur = cursorRef else { send(key); return }
+        setSelection([cur])
+        send(key)
+        Thread.sleep(forTimeInterval: 0.08)
+        let sel = readSelection()
+        guard sel.count == 1, let next = sel.first else { return }
+        cursorRef = next
+        setSelection(checked.contains(next) ? checked : checked + [next])
+    }
+}
+
+/// Runs `action` on the checked messages. `keep` leaves them checked (flag, read/unread).
+func onChecked(keep: Bool = false, _ action: @escaping () -> Void) -> () -> Void {
+    return {
+        guard checking else { action(); return }
+        selectionQueue.async {
+            setSelection(checked)
+            if !keep { dropChecks() }
+            DispatchQueue.main.async(execute: action)
+        }
+    }
+}
+
+func clearChecks(restoreCursor: Bool) {
+    selectionQueue.async {
+        if restoreCursor, let cur = cursorRef { setSelection([cur]) }
+        dropChecks()
+    }
+}
+
+/// "2 checked" badge at the bottom of the screen; never takes clicks or focus.
+final class CheckHUD {
+    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 34),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    let text = NSTextField(labelWithString: "")
+
+    init() {
+        panel.level = .floating
+        panel.ignoresMouseEvents = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient]
+        let fx = NSVisualEffectView()
+        fx.material = .hudWindow
+        fx.state = .active
+        fx.wantsLayer = true
+        fx.layer?.cornerRadius = 17
+        text.font = .systemFont(ofSize: 13, weight: .medium)
+        text.alignment = .center
+        text.translatesAutoresizingMaskIntoConstraints = false
+        fx.addSubview(text)
+        NSLayoutConstraint.activate([
+            text.centerXAnchor.constraint(equalTo: fx.centerXAnchor),
+            text.centerYAnchor.constraint(equalTo: fx.centerYAnchor),
+        ])
+        panel.contentView = fx
+    }
+
+    func show(count: Int) {
+        text.stringValue = "\(count) checked   ·   e archive   # delete   v move   esc clear"
+        let width = text.intrinsicContentSize.width + 40
+        if let screen = NSScreen.main {
+            let f = screen.visibleFrame
+            panel.setFrame(NSRect(x: f.midX - width / 2, y: f.minY + 40, width: width, height: 34), display: true)
+        }
+        panel.orderFrontRegardless()
+    }
+
+    func hide() { panel.orderOut(nil) }
+}
+
+let checkHUD = CheckHUD()
+
 func openMovePicker() {
     if picker == nil { picker = MovePicker() }
     picker?.open()
@@ -418,21 +562,22 @@ func openMovePicker() {
 // MARK: - Key maps (matched on the typed character)
 
 let keymap: [String: () -> Void] = [
-    "j": { send(Key.down) },
-    "k": { send(Key.up) },
-    "e": { send(Key.a, [.maskControl, .maskCommand]) },     // Archive
-    "#": { send(Key.delete) },                               // Delete
-    "!": { send(Key.j, [.maskShift, .maskCommand]) },        // Move to Junk
+    "j": { checking ? moveCursor(Key.down) : send(Key.down) },
+    "k": { checking ? moveCursor(Key.up) : send(Key.up) },
+    "x": { toggleCheck() },                                  // Check / uncheck
+    "e": onChecked { send(Key.a, [.maskControl, .maskCommand]) },   // Archive
+    "#": onChecked { send(Key.delete) },                            // Delete
+    "!": onChecked { send(Key.j, [.maskShift, .maskCommand]) },     // Move to Junk
     "r": { send(Key.r, .maskCommand) },                      // Reply
     "a": { send(Key.r, [.maskShift, .maskCommand]) },        // Reply All
     "f": { send(Key.f, [.maskShift, .maskCommand]) },        // Forward
     "c": { send(Key.n, .maskCommand) },                      // New Message
-    "s": { send(Key.l, [.maskShift, .maskCommand]) },        // Flag
-    "I": { send(Key.u, [.maskShift, .maskCommand]) },        // Read/unread toggle
-    "U": { send(Key.u, [.maskShift, .maskCommand]) },
+    "s": onChecked(keep: true) { send(Key.l, [.maskShift, .maskCommand]) },   // Flag
+    "I": onChecked(keep: true) { send(Key.u, [.maskShift, .maskCommand]) },   // Read/unread toggle
+    "U": onChecked(keep: true) { send(Key.u, [.maskShift, .maskCommand]) },
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
     "z": { send(Key.z, .maskCommand) },                      // Undo
-    "v": { openMovePicker() },
+    "v": onChecked { openMovePicker() },
     "?": { runAppleScript(helpScript) },
 ]
 
@@ -539,16 +684,23 @@ func handle(_ event: CGEvent) -> Bool {   // true = swallow
 
     if pendingG && Date() > pendingGDeadline { clearPending() }
 
+    let isEsc = keyCode == 53
     // Only do Accessibility checks for keys we might act on.
-    let candidate = keymap[ch] != nil || ch == "g" || (pendingG && gmap[ch] != nil)
+    let candidate = keymap[ch] != nil || ch == "g" || (pendingG && gmap[ch] != nil) || (isEsc && checking)
     guard candidate else { clearPending(); return false }
 
     guard let pid = frontmostMailPID() else { clearPending(); return false }
     if userIsTyping(pid: pid) { clearPending(); return false }
 
+    if isEsc { clearChecks(restoreCursor: true); return true }
+
     if pendingG {
         clearPending()
-        if let action = gmap[ch] { DispatchQueue.main.async(execute: action); return true }
+        if let action = gmap[ch] {
+            if checking { clearChecks(restoreCursor: false) }
+            DispatchQueue.main.async(execute: action)
+            return true
+        }
     }
 
     if ch == "g" {
@@ -567,6 +719,11 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
         return Unmanaged.passUnretained(event)
     }
     if type == .keyDown && handle(event) { return nil }
+    // A click in Mail replaces its selection, so it ends checking too.
+    if type == .leftMouseDown && checking && !checkHUD.panel.frame.contains(NSEvent.mouseLocation),
+       NSWorkspace.shared.frontmostApplication?.bundleIdentifier == mailBundleID {
+        clearChecks(restoreCursor: false)
+    }
     return Unmanaged.passUnretained(event)
 }
 
@@ -805,7 +962,7 @@ app.delegate = appDelegate
 app.setActivationPolicy(.accessory)   // no Dock icon, but can show windows
 
 func startEventTap() -> Bool {
-    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.leftMouseDown.rawValue)
     guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
                                       place: .headInsertEventTap,
                                       options: .defaultTap,

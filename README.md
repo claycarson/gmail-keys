@@ -17,6 +17,7 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `f` | Forward |
 | `c` | New message |
 | `s` | Flag |
+| `x` | Check a message, then `j` / `k` to move on and `x` again to check more. `e`, `#`, `!`, `v`, `s`, `I` / `U` then act on the checked messages. `Esc` or a click clears |
 | `I` / `U` | Toggle read / unread |
 | `/` | Search |
 | `z` | Undo |
@@ -109,6 +110,8 @@ tail /tmp/gmailkeys.log
 `GmailKeys.swift` installs a keyboard event tap, which is why it needs Accessibility. For each key that has a binding, it asks the Accessibility API what's focused. If Mail isn't frontmost, the focus is in a text field, or the window has a Send button (a compose window), it lets the key through. Otherwise it swallows the key and either presses Mail's shortcut or runs a short AppleScript (`v`, `g`, `?`).
 
 The `v` picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`.
+
+`x` works around Mail having one selection and no separate cursor. Gmail Keys keeps the checked list itself, and Mail shows the checked messages plus the one you're on as selected. A badge at the bottom of the screen shows how many are checked. Actions apply to the checked messages only, so the message you're on is left alone unless you checked it.
 
 The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
 
