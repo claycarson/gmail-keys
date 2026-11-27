@@ -20,7 +20,7 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `I` / `U` | Toggle read / unread |
 | `/` | Search |
 | `z` | Undo |
-| `v` | Move to mailbox (shows a list to pick from) |
+| `v` | Move to mailbox: type to filter, ↑↓ to choose, Return to move, Esc to cancel. Recent destinations come first |
 | `?` | Show this list in Mail |
 | `g` then `i` | Go to Inbox |
 | `g` then `t` | Go to Sent |
@@ -62,7 +62,9 @@ git pull
 ./install.sh
 ```
 
-**After every reinstall, re-add the Accessibility entry.** Each build counts as a new program to macOS, so the old entry stops working even though its switch still looks on. Select **gmailkeys**, click **−**, then click **+** and add it again (step 1 above).
+If you have an Apple Development or Developer ID certificate in your keychain (anyone signed into Xcode with an Apple ID has one), `install.sh` signs with it, and the Accessibility permission carries over to new builds.
+
+Without one, the helper is signed ad hoc. **Then you have to re-add the Accessibility entry after every reinstall.** macOS treats each ad-hoc build as a new program, so the old entry stops working even though its switch still looks on. Select **gmailkeys**, click **−**, then click **+** and add it again (step 1 above). The script tells you when this applies.
 
 ## Uninstall
 
@@ -94,6 +96,8 @@ launchctl kickstart -k gui/$(id -u)/local.gmailkeys
 ## How it works
 
 `GmailKeys.swift` installs a keyboard event tap, which is why it needs Accessibility. For each key that has a binding, it asks the Accessibility API what's focused. If Mail isn't frontmost, the focus is in a text field, or the window has a Send button (a compose window), it lets the key through. Otherwise it swallows the key and either presses Mail's shortcut or runs a short AppleScript (`v`, `g`, `?`).
+
+The `v` picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`.
 
 The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
 

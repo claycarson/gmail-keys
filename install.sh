@@ -31,7 +31,17 @@ mkdir -p "$DEST" "$HOME/Library/LaunchAgents"
 
 echo "Building…"
 xcrun swiftc -O -o "$BIN" GmailKeys.swift -framework Cocoa -framework ApplicationServices
-codesign --force --sign - --identifier "$LABEL" "$BIN"
+# Sign with a developer certificate if there is one: macOS then keeps the
+# Accessibility grant across rebuilds. Otherwise sign ad hoc (re-grant after updates).
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
+  | awk '/"(Apple Development|Developer ID Application):/ {print $2; exit}')
+STABLE=0
+if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" --identifier "$LABEL" "$BIN" 2>/dev/null; then
+  STABLE=1
+  echo "Signed with your developer certificate."
+else
+  codesign --force --sign - --identifier "$LABEL" "$BIN"
+fi
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -54,7 +64,7 @@ launchctl bootstrap "$DOMAIN" "$PLIST"
 
 echo
 echo "Installed and started."
-if (( REINSTALL )); then
+if (( REINSTALL && !STABLE )); then
   echo
   echo "This was a reinstall. macOS treats the new build as a different program, so the old"
   echo "Accessibility entry no longer counts even if its switch still looks on:"

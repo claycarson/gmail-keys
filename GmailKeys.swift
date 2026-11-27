@@ -58,6 +58,28 @@ func runAppleScript(_ source: String) {
     }
 }
 
+/// Runs AppleScript with arguments (read by `on run argv`) and returns its output.
+/// Blocks, so call it off the main thread.
+func runAppleScriptCapturing(_ source: String, args: [String] = []) -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    p.arguments = ["-"] + args
+    let input = Pipe(), output = Pipe()
+    p.standardInput = input
+    p.standardOutput = output
+    do {
+        try p.run()
+        input.fileHandleForWriting.write(source.data(using: .utf8)!)
+        input.fileHandleForWriting.closeFile()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    } catch {
+        NSLog("GmailKeys: osascript failed: \(error)")
+        return ""
+    }
+}
+
 func notify(_ text: String) {
     let safe = text.replacingOccurrences(of: "\"", with: "\\\"")
     runAppleScript("display notification \"\(safe)\" with title \"Gmail Keys\"")
@@ -74,39 +96,9 @@ func gotoMailbox(_ expr: String) -> () -> Void {
     }
 }
 
-let moveScript = """
-tell application "Mail"
-    set msgs to selection
-    if msgs is {} then return
-    set labels to {}
-    set boxes to {}
-    repeat with a in accounts
-        if enabled of a then
-            repeat with mb in (mailboxes of a)
-                set end of labels to (name of a) & " › " & (name of mb)
-                set end of boxes to contents of mb
-            end repeat
-        end if
-    end repeat
-    repeat with mb in mailboxes
-        set end of labels to "On My Mac › " & (name of mb)
-        set end of boxes to contents of mb
-    end repeat
-    activate
-    set pick to choose from list labels with prompt ("Move " & (count of msgs) & " message(s) to:") without multiple selections allowed
-    if pick is false then return
-    set p to item 1 of pick
-    repeat with i from 1 to count of labels
-        if item i of labels is p then
-            set dest to item i of boxes
-            exit repeat
-        end if
-    end repeat
-    repeat with m in msgs
-        set mailbox of m to dest
-    end repeat
-end tell
-"""
+func activateMail() {
+    NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).first?.activate()
+}
 
 let helpScript = """
 tell application "Mail"
@@ -117,11 +109,295 @@ tell application "Mail"
         "r reply    a reply all    f forward" & return & ¬
         "c new message    s flag" & return & ¬
         "I / U read / unread    / search    z undo" & return & ¬
-        "v move to mailbox" & return & ¬
+        "v move to mailbox (type to filter)" & return & ¬
         "g i / t / d / j / #   Inbox / Sent / Drafts / Junk / Trash" & return & return & ¬
         "⌃⌥⌘G   on / off" buttons {"OK"} default button 1 with title "Gmail Keys"
 end tell
 """
+
+// MARK: - Mailbox list (fetched in bulk, cached)
+
+struct Mailbox {
+    let account: String   // "" = On My Mac
+    let index: Int        // position in `every mailbox of account`, used to move
+    let name: String
+    let path: String      // "Parent/Name" for nested mailboxes
+    var accountLabel: String { account.isEmpty ? "On My Mac" : account }
+    var key: String { accountLabel + "\t" + path }
+    var search: String { (path + " " + accountLabel).lowercased() }
+}
+
+// Bulk property reads: two Apple Events per account instead of two per mailbox.
+let listScript = """
+tell application "Mail"
+    set out to ""
+    repeat with a in (every account whose enabled is true)
+        set an to name of a
+        try
+            set ns to name of every mailbox of a
+            set cs to name of container of every mailbox of a
+            repeat with i from 1 to count of ns
+                set out to out & an & tab & i & tab & (item i of cs) & tab & (item i of ns) & linefeed
+            end repeat
+        end try
+    end repeat
+    try
+        set ns to name of every mailbox
+        repeat with i from 1 to count of ns
+            set out to out & "" & tab & i & tab & "" & tab & (item i of ns) & linefeed
+        end repeat
+    end try
+    return out
+end tell
+"""
+
+let moveScript = """
+on run argv
+    set acc to item 1 of argv
+    set idx to (item 2 of argv) as integer
+    set expected to item 3 of argv
+    tell application "Mail"
+        set msgs to selection
+        if msgs is {} then return "none"
+        if acc is "" then
+            set dest to mailbox idx
+        else
+            set dest to mailbox idx of account acc
+        end if
+        if name of dest is not expected then return "stale"
+        repeat with m in msgs
+            move m to dest
+        end repeat
+        return "ok"
+    end tell
+end run
+"""
+
+var mailboxCache: [Mailbox] = []
+var fetchingMailboxes = false
+
+func parseMailboxes(_ text: String) -> [Mailbox] {
+    var result: [Mailbox] = []
+    for line in text.split(separator: "\n") {
+        let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard f.count == 4, let idx = Int(f[1]) else { continue }
+        let (account, parent, name) = (f[0], f[2], f[3])
+        if name == "Outbox" { continue }
+        let path = (parent.isEmpty || parent == account || parent == "missing value") ? name : parent + "/" + name
+        result.append(Mailbox(account: account, index: idx, name: name, path: path))
+    }
+    return result
+}
+
+/// Refreshes the cache in the background; `then` runs on the main thread.
+func refreshMailboxes(then: (() -> Void)? = nil) {
+    if fetchingMailboxes { return }
+    fetchingMailboxes = true
+    DispatchQueue.global(qos: .userInitiated).async {
+        let list = parseMailboxes(runAppleScriptCapturing(listScript))
+        DispatchQueue.main.async {
+            fetchingMailboxes = false
+            if !list.isEmpty { mailboxCache = list }
+            then?()
+        }
+    }
+}
+
+let prefs = UserDefaults(suiteName: "local.gmailkeys")!
+var recentMailboxes: [String] {
+    get { prefs.stringArray(forKey: "recentMailboxes") ?? [] }
+    set { prefs.set(Array(newValue.prefix(20)), forKey: "recentMailboxes") }
+}
+
+// MARK: - Move picker (type to filter)
+
+final class PickerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    let panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 380),
+                            styleMask: [.titled, .closable, .fullSizeContentView],
+                            backing: .buffered, defer: true)
+    let field = NSSearchField()
+    let table = NSTableView()
+    let status = NSTextField(labelWithString: "")
+    var shown: [Mailbox] = []
+    var committing = false
+
+    var isOpen: Bool { panel.isVisible }
+
+    override init() {
+        super.init()
+        panel.title = "Move to Mailbox"
+        panel.titlebarAppearsTransparent = true
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = true
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.delegate = self
+
+        field.placeholderString = "Move to…"
+        field.font = .systemFont(ofSize: 15)
+        field.delegate = self
+        field.sendsSearchStringImmediately = true
+
+        let column = NSTableColumn(identifier: .init("mailbox"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = 26
+        table.style = .inset
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(commitSelected)
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+
+        status.textColor = .secondaryLabelColor
+        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        let stack = NSStackView(views: [field, scroll, status])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 32, left: 14, bottom: 12, right: 14)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = panel.contentView!
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            field.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
+            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
+        ])
+    }
+
+    func open() {
+        committing = false
+        field.stringValue = ""
+        refilter()
+        if mailboxCache.isEmpty { status.stringValue = "Loading mailboxes…" }
+        if let screen = NSScreen.main {
+            let f = screen.visibleFrame, s = panel.frame.size
+            panel.setFrameOrigin(NSPoint(x: f.midX - s.width / 2, y: f.midY - s.height / 2 + f.height / 8))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(field)
+        // Always refresh, so new or renamed mailboxes show up next time (or now, if empty).
+        refreshMailboxes { [weak self] in
+            guard let self, self.isOpen else { return }
+            self.refilter()
+        }
+    }
+
+    func close(returnToMail: Bool) {
+        panel.orderOut(nil)
+        if returnToMail { activateMail() }
+    }
+
+    func refilter() {
+        let tokens = field.stringValue.lowercased().split(separator: " ").map(String.init)
+        let recent = recentMailboxes
+        let matches = mailboxCache.enumerated().filter { _, mb in
+            tokens.allSatisfy { mb.search.contains($0) }
+        }
+        func rank(_ mb: Mailbox) -> (Int, Int) {
+            let prefix = tokens.first.map { mb.name.lowercased().hasPrefix($0) } ?? true
+            return (prefix ? 0 : 1, recent.firstIndex(of: mb.key) ?? Int.max)
+        }
+        shown = matches.sorted { a, b in
+            let ra = rank(a.element), rb = rank(b.element)
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
+        table.reloadData()
+        if !shown.isEmpty {
+            table.selectRowIndexes([0], byExtendingSelection: false)
+            table.scrollRowToVisible(0)
+        }
+        if !mailboxCache.isEmpty {
+            status.stringValue = shown.isEmpty ? "No matching mailbox" : "↑↓ choose   ↩ move   esc cancel"
+        }
+    }
+
+    @objc func commitSelected() {
+        let row = table.selectedRow
+        guard row >= 0, row < shown.count else { NSSound.beep(); return }
+        let mb = shown[row]
+        committing = true
+        recentMailboxes = [mb.key] + recentMailboxes.filter { $0 != mb.key }
+        close(returnToMail: true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = runAppleScriptCapturing(moveScript, args: [mb.account, String(mb.index), mb.name])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                switch result {
+                case "ok": break
+                case "none": notify("No message selected")
+                case "stale":
+                    refreshMailboxes()
+                    notify("Mailboxes changed. Press v again.")
+                default:
+                    notify("Couldn't move the message")
+                }
+            }
+        }
+    }
+
+    func moveSelection(_ delta: Int) {
+        guard !shown.isEmpty else { return }
+        let row = max(0, min(shown.count - 1, table.selectedRow + delta))
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
+    // Search field: typing filters; arrows, Return and Esc drive the list.
+    func controlTextDidChange(_ obj: Notification) { refilter() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.moveDown(_:)): moveSelection(1)
+        case #selector(NSResponder.moveUp(_:)): moveSelection(-1)
+        case #selector(NSResponder.insertNewline(_:)): commitSelected()
+        case #selector(NSResponder.cancelOperation(_:)): close(returnToMail: true)
+        default: return false
+        }
+        return true
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if isOpen && !committing { close(returnToMail: false) }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let id = NSUserInterfaceItemIdentifier("cell")
+        let label = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField)
+            ?? { let t = NSTextField(labelWithString: ""); t.identifier = id; t.lineBreakMode = .byTruncatingMiddle; return t }()
+        let mb = shown[row]
+        let text = NSMutableAttributedString(string: mb.path, attributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
+        text.append(NSAttributedString(string: "   " + mb.accountLabel, attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+        label.attributedStringValue = text
+        return label
+    }
+}
+
+var picker: MovePicker?
+
+func openMovePicker() {
+    if picker == nil { picker = MovePicker() }
+    picker?.open()
+}
 
 // MARK: - Key maps (matched on the typed character)
 
@@ -140,7 +416,7 @@ let keymap: [String: () -> Void] = [
     "U": { send(Key.u, [.maskShift, .maskCommand]) },
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
     "z": { send(Key.z, .maskCommand) },                      // Undo
-    "v": { runAppleScript(moveScript) },
+    "v": { openMovePicker() },
     "?": { runAppleScript(helpScript) },
 ]
 
@@ -227,6 +503,7 @@ func clearPending() { pendingG = false }
 
 func handle(_ event: CGEvent) -> Bool {   // true = swallow
     if event.getIntegerValueField(.eventSourceUserData) == syntheticTag { return false }
+    if picker?.isOpen == true { return false }   // typing in the move picker
 
     let flags = event.flags
     let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
@@ -292,6 +569,9 @@ func waitForAccessibility() {
 
 waitForAccessibility()
 
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)   // no Dock icon, but can show the move picker
+
 let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
 guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
                                   place: .headInsertEventTap,
@@ -304,7 +584,7 @@ guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
 }
 eventTap = tap
 let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
 CGEvent.tapEnable(tap: tap, enable: true)
 NSLog("GmailKeys: running")
-CFRunLoopRun()
+app.run()
