@@ -152,13 +152,14 @@ tell application "Mail"
 end tell
 """
 
-let moveScript = """
+/// `msgs` is "selection" or an AppleScript list of message references.
+func moveScript(_ msgs: String) -> String { """
 on run argv
     set acc to item 1 of argv
     set idx to (item 2 of argv) as integer
     set expected to item 3 of argv
     tell application "Mail"
-        set msgs to selection
+        set msgs to \(msgs)
         if msgs is {} then return "none"
         if acc is "" then
             set dest to mailbox idx
@@ -172,7 +173,7 @@ on run argv
         return "ok"
     end tell
 end run
-"""
+""" }
 
 var mailboxCache: [Mailbox] = []
 var fetchingMailboxes = false
@@ -225,6 +226,7 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
     let status = NSTextField(labelWithString: "")
     var shown: [Mailbox] = []
     var committing = false
+    var refs: [String] = []   // checked messages to move; empty = Mail's selection
 
     var isOpen: Bool { panel.isVisible }
 
@@ -335,8 +337,9 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         committing = true
         recentMailboxes = [mb.key] + recentMailboxes.filter { $0 != mb.key }
         close(returnToMail: true)
+        let msgs = refs.isEmpty ? "selection" : "{" + refs.joined(separator: ", ") + "}"
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = runAppleScriptCapturing(moveScript, args: [mb.account, String(mb.index), mb.name])
+            let result = runAppleScriptCapturing(moveScript(msgs), args: [mb.account, String(mb.index), mb.name])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async {
                 switch result {
@@ -486,9 +489,15 @@ func onChecked(keep: Bool = false, _ action: @escaping () -> Void) -> () -> Void
         selectionQueue.async {
             let want = checks.flatMap { $0.refs }
             setSelection(want)
-            guard Set(readSelection()) == Set(want) else {
+            var got: [String] = []
+            for _ in 0..<5 {   // Mail can take a moment to apply a new selection
+                got = readSelection()
+                if Set(got) == Set(want) { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            guard Set(got) == Set(want) else {
                 // Never act on the wrong messages.
-                NSLog("GmailKeys: couldn't select the checked messages")
+                NSLog("GmailKeys: couldn't select the checked messages\n  wanted: \(want)\n  got: \(got)")
                 notify("Couldn't select the checked messages, so nothing was done.")
                 return
             }
@@ -522,8 +531,17 @@ final class CheckHUD {
         let fx = NSVisualEffectView()
         fx.material = .hudWindow
         fx.state = .active
-        fx.wantsLayer = true
-        fx.layer?.cornerRadius = 12
+        // A mask image (not a layer corner radius) also shapes the window's shadow,
+        // so the corners stay clean.
+        let r: CGFloat = 12
+        let mask = NSImage(size: NSSize(width: r * 2 + 1, height: r * 2 + 1), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        mask.resizingMode = .stretch
+        fx.maskImage = mask
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 3
@@ -603,7 +621,7 @@ final class CheckHUD {
         let width = min(max(natural.width, 280), min(620, area.width - 40))
         let frame = NSRect(x: (area.midX - width / 2).rounded(), y: (area.minY + 24).rounded(),
                            width: width, height: natural.height)
-        if frame != panel.frame { panel.setFrame(frame, display: true) }
+        if frame != panel.frame { panel.setFrame(frame, display: true); panel.invalidateShadow() }
     }
 
     func hide() {
@@ -616,8 +634,9 @@ final class CheckHUD {
 
 let checkHUD = CheckHUD()
 
-func openMovePicker() {
+func openMovePicker(refs: [String] = []) {
     if picker == nil { picker = MovePicker() }
+    picker?.refs = refs
     picker?.open()
 }
 
@@ -639,7 +658,16 @@ let keymap: [String: () -> Void] = [
     "U": onChecked(keep: true) { send(Key.u, [.maskShift, .maskCommand]) },
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
     "z": { send(Key.z, .maskCommand) },                      // Undo
-    "v": onChecked { openMovePicker() },
+    "v": {
+        guard checking else { openMovePicker(); return }
+        // Moves the checked messages by reference; Mail's selection isn't involved.
+        selectionQueue.async {
+            let refs = checks.flatMap { $0.refs }
+            checks = []
+            publishChecks()
+            DispatchQueue.main.async { openMovePicker(refs: refs) }
+        }
+    },
     "?": { runAppleScript(helpScript) },
 ]
 
