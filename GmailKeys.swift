@@ -413,14 +413,17 @@ var picker: MovePicker?
 
 // MARK: - x: check messages, Gmail style
 //
-// Mail has one selection and no separate cursor, so Gmail Keys keeps the
-// checked list itself and shows checked + cursor as Mail's selection.
-// Actions (e # ! v s I U) apply to the checked messages only.
+// Gmail Keys keeps the checked list itself and shows it in a panel over Mail's
+// window; Mail's own selection is left alone, so j / k stay plain arrow keys.
+// An action (e # ! v s I U) first selects exactly the checked messages, reads
+// the selection back, and runs only if it matches.
 
-let selectionQueue = DispatchQueue(label: "gmailkeys.selection")   // owns `checked` and `cursorRef`
-var checked: [String] = []     // AppleScript references to the checked messages
-var cursorRef: String?         // the message j / k are on
-var checking = false           // main-thread mirror of !checked.isEmpty
+/// One checked row. A collapsed conversation is several messages.
+struct Check { let refs: [String]; let subject: String }
+
+let selectionQueue = DispatchQueue(label: "gmailkeys.selection")   // owns `checks`
+var checks: [Check] = []
+var checking = false           // main-thread mirror of !checks.isEmpty
 
 // `message id` is also a property name in Mail's dictionary, so references
 // are rebuilt with the raw class code to compile unambiguously.
@@ -442,78 +445,37 @@ func setSelection(_ refs: [String]) {
         "tell application \"Mail\" to set selected messages of message viewer 1 to {\(refs.joined(separator: ", "))}")
 }
 
-var subjects: [String: String] = [:]   // ref → subject, filled on selectionQueue
-
-/// Subjects for `refs`, one Apple Event script for all of them. Blocks.
-func fetchSubjects(_ refs: [String]) -> [String] {
-    guard !refs.isEmpty else { return [] }
-    let out = runAppleScriptCapturing("""
-        tell application "Mail"
-          set out to ""
-          repeat with m in {\(refs.joined(separator: ", "))}
-            try
-              set out to out & subject of (contents of m) & linefeed
-            on error
-              set out to out & linefeed
-            end try
-          end repeat
-          return out
-        end tell
-        """)
-    var lines = out.components(separatedBy: "\n")
-    while lines.count < refs.count { lines.append("") }
-    return Array(lines.prefix(refs.count))
+/// Subject of the first message in `refs`. Blocks.
+func fetchSubject(_ refs: [String]) -> String {
+    guard let first = refs.first else { return "" }
+    return runAppleScriptCapturing("tell application \"Mail\" to return subject of \(first)")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// Call on selectionQueue.
 func publishChecks() {
-    let missing = checked.filter { subjects[$0] == nil }
-    for (ref, subject) in zip(missing, fetchSubjects(missing)) { subjects[ref] = subject }
-    let list = checked.map { subjects[$0].flatMap { $0.isEmpty ? nil : $0 } ?? "(no subject)" }
-    if checked.isEmpty { subjects = [:] }
+    let list = checks.map { c -> String in
+        let s = c.subject.isEmpty ? "(no subject)" : c.subject
+        return c.refs.count > 1 ? "\(s)  (\(c.refs.count))" : s
+    }
     DispatchQueue.main.async {
         checking = !list.isEmpty
         if list.isEmpty { checkHUD.hide() } else { checkHUD.show(list) }
     }
 }
 
-/// Call on selectionQueue.
-func dropChecks() {
-    checked = []
-    cursorRef = nil
-    publishChecks()
-}
-
+/// x: check the selected row, or uncheck it if it's already checked.
 func toggleCheck() {
     selectionQueue.async {
         let sel = readSelection()
         guard !sel.isEmpty else { return }
-        if !checked.isEmpty && !Set(checked).isSubset(of: Set(sel)) { checked = [] }   // selection changed under us
-        if checked.isEmpty && sel.count > 1 {
-            checked = sel            // a selection made with the mouse becomes the checked list
-            cursorRef = sel.last
-            publishChecks()
-            return
+        let selSet = Set(sel)
+        if let i = checks.firstIndex(where: { !selSet.isDisjoint(with: $0.refs) }) {
+            checks.remove(at: i)
+        } else {
+            checks.append(Check(refs: sel, subject: fetchSubject(sel)))
         }
-        guard let cur = sel.first(where: { !checked.contains($0) }) ?? cursorRef ?? sel.first else { return }
-        cursorRef = cur
-        if let i = checked.firstIndex(of: cur) { checked.remove(at: i) } else { checked.append(cur) }
-        if checked.isEmpty { cursorRef = nil }
         publishChecks()
-    }
-}
-
-/// j / k while messages are checked: move the cursor, keep the checked ones selected.
-func moveCursor(_ key: CGKeyCode) {
-    selectionQueue.async {
-        guard !checked.isEmpty, let cur = cursorRef else { send(key); return }
-        setSelection([cur])
-        send(key)
-        Thread.sleep(forTimeInterval: 0.08)
-        let sel = readSelection()
-        guard sel.count == 1, let next = sel.first else { return }
-        cursorRef = next
-        setSelection(checked.contains(next) ? checked : checked + [next])
     }
 }
 
@@ -522,18 +484,22 @@ func onChecked(keep: Bool = false, _ action: @escaping () -> Void) -> () -> Void
     return {
         guard checking else { action(); return }
         selectionQueue.async {
-            setSelection(checked)
-            if !keep { dropChecks() }
+            let want = checks.flatMap { $0.refs }
+            setSelection(want)
+            guard Set(readSelection()) == Set(want) else {
+                // Never act on the wrong messages.
+                NSLog("GmailKeys: couldn't select the checked messages")
+                notify("Couldn't select the checked messages, so nothing was done.")
+                return
+            }
+            if !keep { checks = []; publishChecks() }
             DispatchQueue.main.async(execute: action)
         }
     }
 }
 
-func clearChecks(restoreCursor: Bool) {
-    selectionQueue.async {
-        if restoreCursor, let cur = cursorRef { setSelection([cur]) }
-        dropChecks()
-    }
+func clearChecks() {
+    selectionQueue.async { checks = []; publishChecks() }
 }
 
 /// Bottom-center of Mail's window: how many are checked and their subjects.
@@ -658,8 +624,8 @@ func openMovePicker() {
 // MARK: - Key maps (matched on the typed character)
 
 let keymap: [String: () -> Void] = [
-    "j": { checking ? moveCursor(Key.down) : send(Key.down) },
-    "k": { checking ? moveCursor(Key.up) : send(Key.up) },
+    "j": { send(Key.down) },
+    "k": { send(Key.up) },
     "x": { toggleCheck() },                                  // Check / uncheck
     "e": onChecked { send(Key.a, [.maskControl, .maskCommand]) },   // Archive
     "#": onChecked { send(Key.delete) },                            // Delete
@@ -788,12 +754,12 @@ func handle(_ event: CGEvent) -> Bool {   // true = swallow
     guard let pid = frontmostMailPID() else { clearPending(); return false }
     if userIsTyping(pid: pid) { clearPending(); return false }
 
-    if isEsc { clearChecks(restoreCursor: true); return true }
+    if isEsc { clearChecks(); return true }
 
     if pendingG {
         clearPending()
         if let action = gmap[ch] {
-            if checking { clearChecks(restoreCursor: false) }
+            if checking { clearChecks() }
             DispatchQueue.main.async(execute: action)
             return true
         }
@@ -815,11 +781,6 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
         return Unmanaged.passUnretained(event)
     }
     if type == .keyDown && handle(event) { return nil }
-    // A click in Mail replaces its selection, so it ends checking too.
-    if type == .leftMouseDown && checking && !checkHUD.panel.frame.contains(NSEvent.mouseLocation),
-       NSWorkspace.shared.frontmostApplication?.bundleIdentifier == mailBundleID {
-        clearChecks(restoreCursor: false)
-    }
     return Unmanaged.passUnretained(event)
 }
 
@@ -1058,7 +1019,7 @@ app.delegate = appDelegate
 app.setActivationPolicy(.accessory)   // no Dock icon, but can show windows
 
 func startEventTap() -> Bool {
-    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.leftMouseDown.rawValue)
+    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
     guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
                                       place: .headInsertEventTap,
                                       options: .defaultTap,

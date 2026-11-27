@@ -17,7 +17,7 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `f` | Forward |
 | `c` | New message |
 | `s` | Flag |
-| `x` | Check a message, then `j` / `k` to move on and `x` again to check more. `e`, `#`, `!`, `v`, `s`, `I` / `U` then act on the checked messages. `Esc` or a click clears |
+| `x` | Check a message, then `j` / `k` to move on and `x` again to check more. `e`, `#`, `!`, `v`, `s`, `I` / `U` then act on the checked messages. `x` on a checked one unchecks it; `Esc` clears all |
 | `I` / `U` | Toggle read / unread |
 | `/` | Search |
 | `z` | Undo |
@@ -111,7 +111,7 @@ tail /tmp/gmailkeys.log
 
 The `v` picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`.
 
-`x` works around Mail having one selection and no separate cursor. Gmail Keys keeps the checked list itself, and Mail shows the checked messages plus the one you're on as selected. A panel at the bottom center of Mail's window lists the checked subjects (the first five, then a count of the rest). It follows the window and hides when another app is in front. Actions apply to the checked messages only, so the message you're on is left alone unless you checked it.
+`x` keeps its own checked list instead of changing Mail's selection, so `j` / `k` stay ordinary arrow keys. A panel at the bottom center of Mail's window lists the checked subjects (a conversation counts as one row) and hides when another app is in front. An action first selects exactly the checked messages and reads Mail's selection back; if they don't match, it does nothing and says so.
 
 The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
 

@@ -16,21 +16,19 @@
   - It polls every 1.5 s, and each step ticks to ✓ Done once granted.
   - The Start button calls `execv`s itself to restart into run mode.
   - Closing the window before Accessibility is granted exits 0, so launchd leaves the app stopped.
-- `x` checks messages, Gmail style (50b06bc). Gmail Keys keeps the checked list itself, as AppleScript message references on `selectionQueue`, and shows checked messages plus the current one as Mail's selection.
-  - `j`/`k` while messages are checked (`moveCursor`) collapse the selection to the current message, send the arrow key, read the new selection, then set it to checked + the new message.
-  - `e`, `#`, `!` and `v` set the selection to the checked messages only and then clear the checks (`onChecked`). `s`, `I` and `U` keep the checks (`keep: true`).
-  - Esc (keyCode 53) restores the selection to the current message and clears the checks. A left click in Mail clears them too; the tap now also listens for `leftMouseDown`.
-  - `g` navigation clears the checks.
-  - `CheckHUD` is a non-activating NSPanel at the bottom center of Mail's focused window (AX position/size, re-placed every 0.5 s while shown). It lists "N checked", up to 5 subjects then "+ N more", and a hint line. It hides when another app activates.
-  - Subjects come from `fetchSubjects` (one osascript for all newly checked refs), cached in `subjects` on `selectionQueue`.
-  - The reference round-trip was tested against Mail from the shell. The key presses have NOT been tested by hand.
+- `x` checks messages, Gmail style. Redesigned after Clay's screen recording on 2026-11-27 showed the first version (which kept checked + cursor as Mail's selection and rewrote it on every j/k) skipping rows and dropping the checked highlight.
+  - Now Mail's selection is never touched until an action. `checks: [Check]` (refs + subject) lives on `selectionQueue`; `j`/`k` are plain arrows.
+  - `x` reads the selection: if it overlaps a checked row, uncheck it; otherwise add it as one row. A collapsed conversation returns several refs (Gmail copies in `[Gmail]/All Mail`), so a row is a group of refs.
+  - `onChecked`: set selection to all checked refs, read back, act only if the sets match (otherwise notify, do nothing). `s`, `I`, `U` keep the checks.
+  - Esc and `g` navigation clear. Clicks no longer clear, and the tap is keyDown only again.
+  - `CheckHUD`: non-activating panel at the bottom center of Mail's focused window (AX position/size, re-placed every 0.5 s), "N checked", up to 5 subjects then "+ N more", hint line; hides when another app activates.
 - Opening the app from Finder runs `launchctl kickstart -k gui/<uid>/local.gmailkeys` and exits, so only one copy ever runs. If it's already running, reopening it shows a "running" notification.
 - The README covers a step-by-step install that matches the setup window, plus updating, uninstall and troubleshooting.
 - The machine-setup repo (`~/Documents/Repositories/macintosh`) clones the repo and runs `install.sh` from its `setup.sh`, and its README points at the setup window. Both are pushed.
 
 ## What's next
 
-- Hand-test `x` in Mail: `x`, `j`, `x`, `e`; Esc; a click; shift-select then `x`. Watch the `j`/`k` latency, which is about 3 osascript calls per press. If it's too slow, move the scripts in-process with NSAppleScript on a dedicated thread.
+- Hand-test the redesigned `x`: `x`, `j`, `x`, `e` should archive exactly the two checked rows. Untested: selecting a DIFFERENT set of messages by script (only the same-selection round-trip was verified), so watch for the "Couldn't select" notification.
 - Run the full new-user flow once and watch the setup window end to end. It has never been seen on screen, because the permission was already granted on the dev Mac.
   ```
   ~/Documents/Repositories/gmail-keys/install.sh uninstall
