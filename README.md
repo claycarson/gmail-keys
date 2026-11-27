@@ -1,8 +1,8 @@
-# Gmail Keys for Apple Mail
+# Gmail Keys for Mail
 
-Gmail-style single-key shortcuts (`j`, `k`, `e`, `r`, `g i`…) in Apple Mail on macOS.
+Use Gmail's keyboard shortcuts in Apple Mail. Press `j` and `k` to move between messages, `e` to archive, `r` to reply, and so on.
 
-It is one small Swift file that runs in the background. It acts only when Mail is the frontmost app, you're not in a compose window, and the cursor isn't in a text field. Every other keystroke passes through untouched. It installs as a small background app with no Dock icon, no menu bar icon, and no Mail plug-in.
+It's a small background app for Mac. Nothing changes in Mail itself, and the keys work only in Mail.
 
 ## Shortcuts
 
@@ -17,7 +17,7 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `f` | Forward |
 | `c` | New message |
 | `s` | Flag |
-| `x` | Check a message (see [Checking messages](#checking-messages-x)) |
+| `x` | Check a message, to act on several at once (see [Checking messages](#checking-messages-x)) |
 | `I` / `U` | Mark read / mark unread |
 | `/` | Search |
 | `z` | Undo |
@@ -30,11 +30,13 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `g` then `#` | Go to Trash |
 | `⌃⌥⌘G` | Turn Gmail keys on / off (works in any app) |
 
-Most keys press Mail's own menu shortcut for you, so `e` is Mail's Archive (`⌃⌘A`), `r` is Reply (`⌘R`) and so on. If you've changed those shortcuts in System Settings, the matching key here stops working.
+The keys only work in Mail's message list. While you're typing a message or in a search field, they type as normal.
 
 ## Checking messages (`x`)
 
-This is what `x` is meant to do. If it does something else, that's a bug.
+Press `x` on a few messages to collect them, then press one key (`e`, `#`, `v`…) to act on all of them at once. A small panel at the bottom of Mail's window lists what you've checked, and the checked messages turn gray.
+
+The details (if `x` ever does something different, that's a bug):
 
 - `x` checks the highlighted message. A conversation is one checked row, and actions apply to the whole conversation. `x` on a checked message unchecks it.
 - If you've highlighted several messages with shift-click or ⌘-click and nothing is checked yet, `x` checks all of them.
@@ -49,54 +51,62 @@ This is what `x` is meant to do. If it does something else, that's a bug.
 
 ## Install
 
-**1. Get the Swift compiler.** Gmail Keys is built on your Mac, which needs Apple's Command Line Tools. If you're not sure you have them, open Terminal and run:
+Takes about five minutes. You'll use the Terminal app, which is in Applications › Utilities. To run a line below, copy it, paste it into Terminal, and press Return.
+
+**1. Install Apple's developer tools.** Gmail Keys is built on your own Mac, and this is the free Apple software that does it. Paste:
 
 ```sh
 xcode-select --install
 ```
 
-If a window appears, click Install and wait for it to finish. If it says the tools are already installed, you're set.
+A window asks to install the tools: click **Install** and wait until it says it's done. If Terminal says they're already installed, go on to step 2.
 
-**2. Download and install.** In Terminal:
+**2. Download and install Gmail Keys.** Paste these one at a time:
 
 ```sh
-git clone https://github.com/claycarson/gmail-keys.git
-cd gmail-keys
-./install.sh
+git clone https://github.com/claycarson/gmail-keys.git ~/gmail-keys
 ```
 
-This builds an app called **Gmail Keys for Mail**, puts it in the Applications folder inside your home folder, and starts it now and at every login. It has no Dock icon.
+```sh
+~/gmail-keys/install.sh
+```
 
-**3. Follow the Set Up Gmail Keys for Mail window.** A window opens and walks you through two permissions. Each step shows **✓ Done** once macOS has it.
+The second one takes a minute. When it finishes, a window called **Set Up Gmail Keys for Mail** opens.
 
-- **Let Gmail Keys see your keystrokes.** Click **Open System Settings**. macOS shows its own dialog: click **Open System Settings** there too. Under **Privacy & Security**, open **Device Control and Data Access** (called **Accessibility** on older macOS), and turn on **Gmail Keys for Mail**. macOS asks for your password or Touch ID.
-  - Don't use the **Accessibility** item near the top of the Settings sidebar. That page is for vision and hearing features.
-  - If Gmail Keys for Mail isn't in the list, click **+** below it and choose **Gmail Keys for Mail** from the Applications folder in your home folder. You can also click **Show App in Finder** in the setup window and drag the app into the list.
-- **Let Gmail Keys control Mail.** Click **Allow Control of Mail**, then **Allow** in the dialog. This opens Mail if it isn't running. Only `v`, `g`, `I` and `U` need this.
+**3. Give it the two permissions it asks for.** The window walks you through them, and each one shows **✓ Done** once it's set.
 
-**4. Click Start Gmail Keys.** Open Mail, click a message in the list, and press `?` to see every shortcut.
+- **See your keystrokes.** Click **Open System Settings**, then **Open System Settings** again in the box macOS shows. In the list that opens, turn on **Gmail Keys for Mail** and enter your password or use Touch ID.
+  - The list is under Privacy & Security › **Device Control and Data Access** (on older macOS it's called **Accessibility**). It's not the **Accessibility** item near the top of the Settings sidebar.
+  - Gmail Keys for Mail not in the list? Click **+** under it and pick **Gmail Keys for Mail** from the Applications folder in your home folder.
+- **Control Mail.** Click **Allow Control of Mail**, then **Allow**.
 
-If you close the setup window before it's done, open **Gmail Keys for Mail** from the Applications folder in your home folder and the window comes back. Opening the app while it's already running just confirms it with a notification.
+**4. Click Start Gmail Keys.** Then open Mail, click any message, and press `?` to see every shortcut.
+
+That's it. Gmail Keys starts on its own every time you log in. It has no icon in the Dock or menu bar. Press `⌃⌥⌘G` any time to turn it off or on.
+
+Closed the setup window too early? Open **Gmail Keys for Mail** from the Applications folder in your home folder and it comes back.
 
 ## Updating
 
+Paste these one at a time:
+
 ```sh
-cd gmail-keys
-git pull
-./install.sh
+git -C ~/gmail-keys pull
 ```
 
-If you have an Apple Development or Developer ID certificate in your keychain (anyone signed into Xcode with an Apple ID has one), `install.sh` signs with it, and your permissions carry over to the new build.
+```sh
+~/gmail-keys/install.sh
+```
 
-Without one, the app is signed ad hoc, and macOS treats each build as a new program. `install.sh` clears the old permission, and the setup window opens again so you can turn it back on.
+If the setup window opens again, turn the permission back on the same way (see [Permissions across updates](#permissions-across-updates)).
 
 ## Uninstall
 
 ```sh
-./install.sh uninstall
+~/gmail-keys/install.sh uninstall
 ```
 
-This removes the app, the login item, and its permissions.
+This removes the app, its login item and its permissions. You can then delete the `gmail-keys` folder in your home folder.
 
 ## Troubleshooting
 
@@ -106,7 +116,7 @@ This removes the app, the login item, and its permissions.
 - Press `⌃⌥⌘G`. You may have turned Gmail Keys off.
 - Open **Gmail Keys for Mail** from the Applications folder in your home folder. If a permission is missing, the setup window opens and shows which one.
 
-**Gmail Keys for Mail is switched on in Settings, but setup still says Waiting.** The entry is left over from an earlier build, and switching it off and on doesn't fix that. Run `./install.sh uninstall`, then `./install.sh`, and go through setup again.
+**Gmail Keys for Mail is switched on in Settings, but setup still says Waiting.** The entry is left over from an earlier build, and switching it off and on doesn't fix that. Uninstall it, install it again, and go through setup once more (see [Uninstall](#uninstall) and [Install](#install)).
 
 **`v` or `g` does nothing.** You may have said no to "control Mail". Turn it back on in System Settings › Privacy & Security › Automation › Gmail Keys for Mail › Mail.
 
@@ -122,13 +132,49 @@ tail /tmp/gmailkeys.log
 
 ## How it works
 
-`GmailKeys.swift` installs a keyboard event tap, which is why it needs Accessibility. For each key that has a binding, it asks the Accessibility API what's focused. If Mail isn't frontmost, the focus is in a text field, or the window has a Send button (a compose window), it lets the key through. Otherwise it swallows the key and either presses Mail's shortcut or runs a short AppleScript (`v`, `g`, `?`).
+The rest is for the curious and for anyone changing the code.
 
-The `v` picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`.
+### What's in the repo
 
-`x` keeps its own checked list instead of changing Mail's selection, so `j` / `k` stay ordinary arrow keys. To act on checked messages, it highlights exactly those rows in Mail's message list through Accessibility, confirms the highlight, then uses Mail's own command (Archive, Delete, Move to…). It goes through Mail's commands rather than AppleScript because, for Gmail accounts, AppleScript sees every message as its All Mail copy: a scripted move only adds a label and leaves the message in the Inbox. `v` presses the matching item in Mail's Message › Move to menu for the same reason.
+- `GmailKeys.swift` is the whole app, in one file.
+- `install.sh` compiles it with `swiftc`, wraps it in `~/Applications/Gmail Keys for Mail.app` (bundle ID `local.gmailkeys`, no Dock icon), signs it, and starts it with a LaunchAgent (`~/Library/LaunchAgents/local.gmailkeys.plist`). It logs to `/tmp/gmailkeys.log`.
+- Opening the app from Finder restarts the LaunchAgent's copy instead of starting a second one, so only one ever runs.
 
-The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
+### Keys
+
+The app installs a keyboard event tap, which is why it needs the keystroke permission. For each key that has a binding, it asks the Accessibility API what's focused. If Mail isn't frontmost, the focus is in a text field, or the window has a Send button (a compose window), the key passes through. Otherwise the app swallows it and does the action.
+
+Simple keys (`j`, `k`, `r`, `a`, `f`, `c`, `/`, `z`) send Mail's own menu shortcut, so `r` is Mail's `⌘R`. If you've changed Mail's shortcuts in System Settings, the matching key stops working. These use US keyboard positions, so on other layouts, check them before relying on them.
+
+Message actions (`e`, `#`, `!`, `s`, `I`, `U`, `v`) press Mail's menu items through Accessibility (Message › Archive, Message › Move to › …). Pressing a menu item returns once Mail has run the command, so there's no guessing at delays. If an item is missing or disabled, the app falls back to the shortcut, or for `s`, to AppleScript, because the flag shortcut `⇧⌘L` is often taken by other apps' global hotkeys.
+
+AppleScript runs in-process through `NSAppleScript`, compiled once per script and run on one serial queue: 3–5 ms per call, against about 200 ms for spawning `osascript`.
+
+### Why menus and not AppleScript
+
+For Gmail accounts, Mail's AppleScript sees every message as its copy in `[Gmail]/All Mail`, even ones in the Inbox. A scripted move only adds a Gmail label and leaves the message in the Inbox, and a scripted archive does nothing. Mail's own commands do the right thing, so actions go through the menus.
+
+AppleScript's `set selected messages` is also unreliable: it sometimes highlights different messages than it was given. Setting `AXSelectedRows` on Mail's message table (AX identifier `Mail.messageList`) is exact.
+
+### `x`
+
+Checks live in the app, not in Mail's selection, so `j` / `k` stay plain arrow keys. A check is keyed by the row's sender, subject and date cells, read from the message table. To act on checks, the app sets the table's highlight to exactly those rows, confirms it took, presses the menu item, and, for `s` / `I` / `U`, puts your old highlight back.
+
+The gray flag uses Mail's flag index 6. When a message is checked, the app reads its reference (`message id … of mailbox … of account id …`) through OSAKit and saves its own flag in the app's preferences. Clearing the checks sets each message's flag back from that, before any archive or move, and a launch after a crash restores whatever is left.
+
+The panel is a non-activating `NSPanel` placed on Mail's main window. While Mail is in front it floats above Mail's windows. Otherwise it's a normal window stacked directly above Mail's window, so other apps cover it like they cover Mail. It hides when Mail's window isn't on screen.
+
+### `v`
+
+The picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`. It moves by pressing the matching item in Mail's Message › Move to menu.
+
+### Permissions across updates
+
+If you have an Apple Development or Developer ID certificate in your keychain (anyone signed into Xcode with an Apple ID has one), `install.sh` signs with it, and macOS keeps the permissions across rebuilds.
+
+Without one, the app is signed ad hoc, and macOS treats each build as a new program. `install.sh` clears the old permission so the switch in Settings doesn't show a stale "on", and the setup window opens again.
+
+The setup window checks the keystroke permission by running a child process (`--check-trust`), because `AXIsProcessTrusted()` caches its answer for the life of the process.
 
 ## License
 

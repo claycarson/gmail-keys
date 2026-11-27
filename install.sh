@@ -52,7 +52,7 @@ rm -rf "$OLD_DEST" "$OLD_APP"
 mkdir -p "$APP/Contents/MacOS" "$HOME/Library/LaunchAgents"
 
 echo "Building…"
-xcrun swiftc -O -o "$BIN" GmailKeys.swift -framework Cocoa -framework ApplicationServices
+xcrun swiftc -O -o "$BIN" GmailKeys.swift -framework Cocoa -framework ApplicationServices -framework OSAKit
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
