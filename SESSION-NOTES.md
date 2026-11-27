@@ -21,7 +21,8 @@
   - `e`, `#`, `!` and `v` set the selection to the checked messages only and then clear the checks (`onChecked`). `s`, `I` and `U` keep the checks (`keep: true`).
   - Esc (keyCode 53) restores the selection to the current message and clears the checks. A left click in Mail clears them too; the tap now also listens for `leftMouseDown`.
   - `g` navigation clears the checks.
-  - `CheckHUD` is a non-activating NSPanel at the bottom of the screen that shows "N checked".
+  - `CheckHUD` is a non-activating NSPanel at the bottom center of Mail's focused window (AX position/size, re-placed every 0.5 s while shown). It lists "N checked", up to 5 subjects then "+ N more", and a hint line. It hides when another app activates.
+  - Subjects come from `fetchSubjects` (one osascript for all newly checked refs), cached in `subjects` on `selectionQueue`.
   - The reference round-trip was tested against Mail from the shell. The key presses have NOT been tested by hand.
 - Opening the app from Finder runs `launchctl kickstart -k gui/<uid>/local.gmailkeys` and exits, so only one copy ever runs. If it's already running, reopening it shows a "running" notification.
 - The README covers a step-by-step install that matches the setup window, plus updating, uninstall and troubleshooting.

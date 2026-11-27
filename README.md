@@ -111,7 +111,7 @@ tail /tmp/gmailkeys.log
 
 The `v` picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`.
 
-`x` works around Mail having one selection and no separate cursor. Gmail Keys keeps the checked list itself, and Mail shows the checked messages plus the one you're on as selected. A badge at the bottom of the screen shows how many are checked. Actions apply to the checked messages only, so the message you're on is left alone unless you checked it.
+`x` works around Mail having one selection and no separate cursor. Gmail Keys keeps the checked list itself, and Mail shows the checked messages plus the one you're on as selected. A panel at the bottom center of Mail's window lists the checked subjects (the first five, then a count of the rest). It follows the window and hides when another app is in front. Actions apply to the checked messages only, so the message you're on is left alone unless you checked it.
 
 The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
 

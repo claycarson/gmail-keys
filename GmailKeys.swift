@@ -442,12 +442,38 @@ func setSelection(_ refs: [String]) {
         "tell application \"Mail\" to set selected messages of message viewer 1 to {\(refs.joined(separator: ", "))}")
 }
 
+var subjects: [String: String] = [:]   // ref → subject, filled on selectionQueue
+
+/// Subjects for `refs`, one Apple Event script for all of them. Blocks.
+func fetchSubjects(_ refs: [String]) -> [String] {
+    guard !refs.isEmpty else { return [] }
+    let out = runAppleScriptCapturing("""
+        tell application "Mail"
+          set out to ""
+          repeat with m in {\(refs.joined(separator: ", "))}
+            try
+              set out to out & subject of (contents of m) & linefeed
+            on error
+              set out to out & linefeed
+            end try
+          end repeat
+          return out
+        end tell
+        """)
+    var lines = out.components(separatedBy: "\n")
+    while lines.count < refs.count { lines.append("") }
+    return Array(lines.prefix(refs.count))
+}
+
 /// Call on selectionQueue.
 func publishChecks() {
-    let n = checked.count
+    let missing = checked.filter { subjects[$0] == nil }
+    for (ref, subject) in zip(missing, fetchSubjects(missing)) { subjects[ref] = subject }
+    let list = checked.map { subjects[$0].flatMap { $0.isEmpty ? nil : $0 } ?? "(no subject)" }
+    if checked.isEmpty { subjects = [:] }
     DispatchQueue.main.async {
-        checking = n > 0
-        if n > 0 { checkHUD.show(count: n) } else { checkHUD.hide() }
+        checking = !list.isEmpty
+        if list.isEmpty { checkHUD.hide() } else { checkHUD.show(list) }
     }
 }
 
@@ -510,11 +536,15 @@ func clearChecks(restoreCursor: Bool) {
     }
 }
 
-/// "2 checked" badge at the bottom of the screen; never takes clicks or focus.
+/// Bottom-center of Mail's window: how many are checked and their subjects.
+/// Never takes clicks or focus, and hides while another app is in front.
 final class CheckHUD {
     let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 34),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    let text = NSTextField(labelWithString: "")
+    let stack = NSStackView()
+    let maxRows = 6
+    var subjects: [String] = []
+    var follow: Timer?
 
     init() {
         panel.level = .floating
@@ -527,29 +557,95 @@ final class CheckHUD {
         fx.material = .hudWindow
         fx.state = .active
         fx.wantsLayer = true
-        fx.layer?.cornerRadius = 17
-        text.font = .systemFont(ofSize: 13, weight: .medium)
-        text.alignment = .center
-        text.translatesAutoresizingMaskIntoConstraints = false
-        fx.addSubview(text)
+        fx.layer?.cornerRadius = 12
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 3
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        fx.addSubview(stack)
         NSLayoutConstraint.activate([
-            text.centerXAnchor.constraint(equalTo: fx.centerXAnchor),
-            text.centerYAnchor.constraint(equalTo: fx.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: fx.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: fx.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: fx.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: fx.bottomAnchor),
         ])
         panel.contentView = fx
-    }
-
-    func show(count: Int) {
-        text.stringValue = "\(count) checked   ·   e archive   # delete   v move   esc clear"
-        let width = text.intrinsicContentSize.width + 40
-        if let screen = NSScreen.main {
-            let f = screen.visibleFrame
-            panel.setFrame(NSRect(x: f.midX - width / 2, y: f.minY + 40, width: width, height: 34), display: true)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.subjects.isEmpty else { return }
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == mailBundleID {
+                self.place(); self.panel.orderFrontRegardless()
+            } else {
+                self.panel.orderOut(nil)
+            }
         }
-        panel.orderFrontRegardless()
     }
 
-    func hide() { panel.orderOut(nil) }
+    func row(_ s: String, _ font: NSFont, _ color: NSColor = .labelColor) -> NSTextField {
+        let t = NSTextField(labelWithString: s)
+        t.font = font
+        t.textColor = color
+        t.lineBreakMode = .byTruncatingTail
+        t.cell?.truncatesLastVisibleLine = true
+        t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return t
+    }
+
+    func show(_ list: [String]) {
+        subjects = list
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        stack.addArrangedSubview(row("\(list.count) checked", .systemFont(ofSize: 13, weight: .semibold)))
+        let shown = list.count > maxRows ? Array(list.prefix(maxRows - 1)) : list
+        for s in shown { stack.addArrangedSubview(row("•  " + s, .systemFont(ofSize: 12))) }
+        if shown.count < list.count {
+            stack.addArrangedSubview(row("+ \(list.count - shown.count) more", .systemFont(ofSize: 12), .secondaryLabelColor))
+        }
+        let hints = row("e archive   # delete   v move   s flag   esc clear",
+                        .systemFont(ofSize: 11), .secondaryLabelColor)
+        stack.setCustomSpacing(8, after: stack.arrangedSubviews.last!)
+        stack.addArrangedSubview(hints)
+        place()
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == mailBundleID {
+            panel.orderFrontRegardless()
+        }
+        if follow == nil {   // keep up if the Mail window is moved or resized
+            follow = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.place() }
+        }
+    }
+
+    /// Mail's focused window in Cocoa screen coordinates.
+    func mailWindowFrame() -> NSRect? {
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).first?.processIdentifier
+        else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let win = axElement(app, kAXFocusedWindowAttribute) ?? axElement(app, kAXMainWindowAttribute),
+              let pv = axValue(win, kAXPositionAttribute), let sv = axValue(win, kAXSizeAttribute)
+        else { return nil }
+        var pos = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(pv as! AXValue, .cgPoint, &pos)
+        AXValueGetValue(sv as! AXValue, .cgSize, &size)
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return NSRect(x: pos.x, y: primaryHeight - pos.y - size.height, width: size.width, height: size.height)
+    }
+
+    func place() {
+        guard !subjects.isEmpty else { return }
+        let area = mailWindowFrame() ?? NSScreen.main?.visibleFrame ?? .zero
+        let natural = stack.fittingSize
+        let width = min(max(natural.width, 280), min(620, area.width - 40))
+        let frame = NSRect(x: (area.midX - width / 2).rounded(), y: (area.minY + 24).rounded(),
+                           width: width, height: natural.height)
+        if frame != panel.frame { panel.setFrame(frame, display: true) }
+    }
+
+    func hide() {
+        subjects = []
+        follow?.invalidate()
+        follow = nil
+        panel.orderOut(nil)
+    }
 }
 
 let checkHUD = CheckHUD()
