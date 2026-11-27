@@ -557,8 +557,15 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
 // MARK: - Startup
 
 func waitForAccessibility() {
-    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    // Show the system prompt once per build, not on every launchd relaunch.
+    let exe = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    let built = ((try? FileManager.default.attributesOfItem(atPath: exe)[.modificationDate]) as? Date)?
+        .timeIntervalSince1970 ?? 0
+    let prefs = UserDefaults(suiteName: "local.gmailkeys")!
+    let shouldPrompt = prefs.double(forKey: "promptedForBuild") != built
+    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: shouldPrompt] as CFDictionary
     if AXIsProcessTrustedWithOptions(opts) { return }
+    if shouldPrompt { prefs.set(built, forKey: "promptedForBuild") }
     // AXIsProcessTrusted() caches its answer per process, so polling never sees a
     // later grant. Exit instead; launchd's KeepAlive relaunches us and the new
     // process checks again.

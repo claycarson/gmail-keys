@@ -83,7 +83,7 @@ tail /tmp/gmailkeys.log
 ```
 
 - `running` means it's working. Make sure Mail is frontmost and the focus is on the message list, not in the search field. Press `⌃⌥⌘G` in case you turned it off.
-- `no Accessibility permission yet` means step 1 isn't done, or this is a reinstall and the old entry has gone stale. Remove the entry and add it again.
+- `no Accessibility permission yet` means step 1 isn't done, or the entry is left over from an earlier build. **Turning its switch off and on doesn't fix a leftover entry.** Select it, click **−**, then click **+** and add the file again.
 
 **`v` or `g` does nothing.** You may have declined the "control Mail" prompt. Turn it back on in System Settings › Privacy & Security › Automation, under **gmailkeys** › Mail.
 
