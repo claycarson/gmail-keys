@@ -2,7 +2,7 @@
 
 Gmail-style single-key shortcuts (`j`, `k`, `e`, `r`, `g i`…) in Apple Mail on macOS.
 
-It is one small Swift file that runs in the background. It acts only when Mail is the frontmost app, you're not in a compose window, and the cursor isn't in a text field. Every other keystroke passes through untouched. There is no app, no menu bar icon, and no Mail plug-in.
+It is one small Swift file that runs in the background. It acts only when Mail is the frontmost app, you're not in a compose window, and the cursor isn't in a text field. Every other keystroke passes through untouched. It installs as a small background app with no Dock icon, no menu bar icon, and no Mail plug-in.
 
 ## Shortcuts
 
@@ -47,9 +47,9 @@ cd gmail-keys
 ./install.sh
 ```
 
-The script builds the helper, installs it in `~/Library/Application Support/GmailKeys/`, and starts it now and at every login. Then it opens the Accessibility settings, where you need to do two things by hand:
+The script builds `GmailKeys.app`, installs it in the Applications folder inside your home folder, and starts it now and at every login. Then it opens the Accessibility settings, where you need to do two things by hand:
 
-1. **Allow Accessibility.** In System Settings › Privacy & Security › Accessibility, turn on **gmailkeys**. If it isn't in the list, click **+**, press `⌘⇧G`, paste `~/Library/Application Support/GmailKeys/gmailkeys`, and click Open. The helper picks up the permission within about 10 seconds. You don't need to restart anything.
+1. **Allow Accessibility.** In System Settings › Privacy & Security › Accessibility, turn on **Gmail Keys**. If it isn't in the list, click **+**, press `⌘⇧G`, paste `~/Applications/GmailKeys.app`, and click Open. The helper picks up the permission within about 10 seconds. You don't need to restart anything.
 2. **Allow it to control Mail.** The first time you press `v` or `g` in Mail, macOS asks whether it can control Mail. Click OK. Those two keys use AppleScript, and the rest don't need this permission.
 
 To check it works, open Mail, click a message in the list, and press `?`.
@@ -64,7 +64,7 @@ git pull
 
 If you have an Apple Development or Developer ID certificate in your keychain (anyone signed into Xcode with an Apple ID has one), `install.sh` signs with it, and the Accessibility permission carries over to new builds.
 
-Without one, the helper is signed ad hoc. **Then you have to re-add the Accessibility entry after every reinstall.** macOS treats each ad-hoc build as a new program, so the old entry stops working even though its switch still looks on. Select **gmailkeys**, click **−**, then click **+** and add it again (step 1 above). The script tells you when this applies.
+Without one, the helper is signed ad hoc, and macOS treats each build as a new program. `install.sh` clears the old permission when it updates an ad-hoc build, so **turn Gmail Keys back on in Accessibility after each update** (step 1 above).
 
 ## Uninstall
 
@@ -72,7 +72,7 @@ Without one, the helper is signed ad hoc. **Then you have to re-add the Accessib
 ./install.sh uninstall
 ```
 
-Then remove **gmailkeys** from System Settings › Privacy & Security › Accessibility.
+This removes the app, the login item, and its Accessibility and Automation permissions.
 
 ## Troubleshooting
 
@@ -83,9 +83,9 @@ tail /tmp/gmailkeys.log
 ```
 
 - `running` means it's working. Make sure Mail is frontmost and the focus is on the message list, not in the search field. Press `⌃⌥⌘G` in case you turned it off.
-- `no Accessibility permission yet` means step 1 isn't done, or the entry is left over from an earlier build. **Turning its switch off and on doesn't fix a leftover entry.** Select it, click **−**, then click **+** and add the file again.
+- `no Accessibility permission yet` means step 1 isn't done. If Gmail Keys is already switched on, the permission is left over from an earlier build, and switching it off and on won't fix it. Run `./install.sh uninstall`, then `./install.sh`, and turn it on again.
 
-**`v` or `g` does nothing.** You may have declined the "control Mail" prompt. Turn it back on in System Settings › Privacy & Security › Automation, under **gmailkeys** › Mail.
+**`v` or `g` does nothing.** You may have declined the "control Mail" prompt. Turn it back on in System Settings › Privacy & Security › Automation, under **Gmail Keys** › Mail.
 
 **Restart the helper by hand:**
 

@@ -1,21 +1,28 @@
 #!/bin/zsh
-# Build GmailKeys, sign it, and start it at login via a LaunchAgent.
+# Build GmailKeys.app, sign it, and start it at login via a LaunchAgent.
 # Usage:  ./install.sh            build + install + start
-#         ./install.sh uninstall  stop + remove
+#         ./install.sh uninstall  stop + remove (and clear its permissions)
 set -euo pipefail
 
 LABEL="local.gmailkeys"
-DEST="$HOME/Library/Application Support/GmailKeys"
-BIN="$DEST/gmailkeys"
+APP="$HOME/Applications/GmailKeys.app"
+BIN="$APP/Contents/MacOS/GmailKeys"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+OLD_DEST="$HOME/Library/Application Support/GmailKeys"   # pre-app layout
 DOMAIN="gui/$(id -u)"
 AX_PANE="x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
+stop_agent() { launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; }
+
 if [[ "${1:-}" == "uninstall" ]]; then
-  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  stop_agent
   rm -f "$PLIST"
-  rm -rf "$DEST"
-  echo "Removed. Also delete 'gmailkeys' from System Settings > Privacy & Security > Accessibility."
+  rm -rf "$APP" "$OLD_DEST"
+  tccutil reset Accessibility "$LABEL" >/dev/null 2>&1 || true
+  tccutil reset AppleEvents "$LABEL" >/dev/null 2>&1 || true
+  echo "Removed Gmail Keys and its permissions."
+  echo "If System Settings > Privacy & Security > Accessibility still lists 'gmailkeys'"
+  echo "(lowercase, from an older version), select it and click − ."
   exit 0
 fi
 
@@ -26,21 +33,52 @@ fi
 
 cd "$(dirname "$0")"
 REINSTALL=0
-[[ -f "$BIN" ]] && REINSTALL=1
-mkdir -p "$DEST" "$HOME/Library/LaunchAgents"
+[[ -d "$APP" ]] && REINSTALL=1
+
+# Stop the running copy before replacing its files.
+stop_agent
+rm -rf "$OLD_DEST"
+mkdir -p "$APP/Contents/MacOS" "$HOME/Library/LaunchAgents"
 
 echo "Building…"
 xcrun swiftc -O -o "$BIN" GmailKeys.swift -framework Cocoa -framework ApplicationServices
+
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$LABEL</string>
+  <key>CFBundleName</key><string>Gmail Keys</string>
+  <key>CFBundleDisplayName</key><string>Gmail Keys</string>
+  <key>CFBundleExecutable</key><string>GmailKeys</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Gmail Keys moves messages and switches mailboxes in Mail.</string>
+</dict>
+</plist>
+EOF
+
 # Sign with a developer certificate if there is one: macOS then keeps the
-# Accessibility grant across rebuilds. Otherwise sign ad hoc (re-grant after updates).
+# permissions across rebuilds. Otherwise sign ad hoc (permissions reset on update).
 IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
   | awk '/"(Apple Development|Developer ID Application):/ {print $2; exit}')
 STABLE=0
-if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" --identifier "$LABEL" "$BIN" 2>/dev/null; then
+if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" "$APP" 2>/dev/null; then
   STABLE=1
   echo "Signed with your developer certificate."
 else
-  codesign --force --sign - --identifier "$LABEL" "$BIN"
+  codesign --force --sign - "$APP"
+fi
+
+# An ad-hoc rebuild is a new program to macOS: clear the old grant so the
+# switch in Settings tells the truth.
+if (( REINSTALL && !STABLE )); then
+  tccutil reset Accessibility "$LABEL" >/dev/null 2>&1 || true
 fi
 
 cat > "$PLIST" <<EOF
@@ -50,6 +88,7 @@ cat > "$PLIST" <<EOF
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$BIN</string></array>
+  <key>AssociatedBundleIdentifiers</key><array><string>$LABEL</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>
@@ -59,21 +98,13 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 launchctl bootstrap "$DOMAIN" "$PLIST"
 
 echo
-echo "Installed and started."
-if (( REINSTALL && !STABLE )); then
-  echo
-  echo "This was a reinstall. macOS treats the new build as a different program, so the old"
-  echo "Accessibility entry no longer counts even if its switch still looks on:"
-  echo "  select 'gmailkeys' in the list, click −, then click + and add it again."
-fi
+echo "Installed $APP and started it."
 echo
-echo "1. Turn on 'gmailkeys' in System Settings > Privacy & Security > Accessibility."
-echo "   If it isn't listed, click + , press ⌘⇧G, and paste:"
-echo "   $BIN"
+echo "1. Turn on 'Gmail Keys' in System Settings > Privacy & Security > Accessibility."
+echo "   If it isn't listed, click + and choose GmailKeys in your home folder's Applications."
 echo "   It starts working within about 10 seconds. No restart needed."
 echo "2. The first time you press v or g in Mail, allow it to control Mail."
 echo
