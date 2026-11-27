@@ -10,7 +10,6 @@ BIN="$APP/Contents/MacOS/GmailKeys"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 OLD_DEST="$HOME/Library/Application Support/GmailKeys"   # pre-app layout
 DOMAIN="gui/$(id -u)"
-AX_PANE="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
 
 stop_agent() { launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; }
 
@@ -89,8 +88,9 @@ cat > "$PLIST" <<EOF
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$BIN</string></array>
   <key>AssociatedBundleIdentifiers</key><array><string>$LABEL</string></array>
+  <key>EnvironmentVariables</key><dict><key>GMAILKEYS_AGENT</key><string>1</string></dict>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>/tmp/gmailkeys.log</string>
   <key>StandardErrorPath</key><string>/tmp/gmailkeys.log</string>
@@ -103,12 +103,13 @@ launchctl bootstrap "$DOMAIN" "$PLIST"
 echo
 echo "Installed $APP and started it."
 echo
-echo "1. In System Settings, click Privacy & Security in the sidebar, then the row called"
-echo "   Device Control and Data Access (named Accessibility on older macOS; not the"
-echo "   Accessibility item near the top of the sidebar). Turn on 'Gmail Keys'."
-echo "   If it isn't listed, click + and choose GmailKeys in your home folder's Applications."
-echo "   It starts working within about 10 seconds. No restart needed."
-echo "2. The first time you press v or g in Mail, allow it to control Mail."
+echo "A Set Up Gmail Keys window walks you through the two permissions it needs:"
+echo "  1. Privacy & Security > Device Control and Data Access (Accessibility on older"
+echo "     macOS): turn on Gmail Keys."
+echo "  2. Allow it to control Mail."
+echo "Then click Start, open Mail, and press ? for the list of shortcuts."
+echo
+echo "Closed the window by mistake? Open GmailKeys.app in your home folder's"
+echo "Applications folder to bring it back."
 echo
 echo "Log: /tmp/gmailkeys.log    Toggle: ⌃⌥⌘G    Remove: ./install.sh uninstall"
-open "$AX_PANE" 2>/dev/null || true

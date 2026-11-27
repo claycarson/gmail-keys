@@ -380,15 +380,31 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let id = NSUserInterfaceItemIdentifier("cell")
-        let label = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField)
-            ?? { let t = NSTextField(labelWithString: ""); t.identifier = id; t.lineBreakMode = .byTruncatingMiddle; return t }()
+        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView) ?? makeCell(id)
         let mb = shown[row]
         let text = NSMutableAttributedString(string: mb.path, attributes: [
             .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
         text.append(NSAttributedString(string: "   " + mb.accountLabel, attributes: [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
-        label.attributedStringValue = text
-        return label
+        cell.textField?.attributedStringValue = text
+        return cell
+    }
+
+    /// A standard table cell with its label centered vertically in the row.
+    private func makeCell(_ id: NSUserInterfaceItemIdentifier) -> NSTableCellView {
+        let cell = NSTableCellView()
+        cell.identifier = id
+        let label = NSTextField(labelWithString: "")
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        cell.textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 }
 
@@ -554,44 +570,260 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     return Unmanaged.passUnretained(event)
 }
 
+// MARK: - Setup window (shown whenever Accessibility is missing)
+
+let selfPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+let accessibilityPane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+let automationPane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation"
+
+/// AXIsProcessTrusted() caches its answer for the life of a process, so ask a fresh child.
+func trustedNow() -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: selfPath)
+    p.arguments = ["--check-trust"]
+    do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+}
+
+enum MailPermission { case allowed, denied, notAsked, mailNotRunning }
+
+/// Blocks while macOS shows its prompt, so call it off the main thread when `ask` is true.
+func mailPermission(ask: Bool) -> MailPermission {
+    let target = NSAppleEventDescriptor(bundleIdentifier: mailBundleID)
+    switch AEDeterminePermissionToAutomateTarget(target.aeDesc!, typeWildCard, typeWildCard, ask) {
+    case noErr: return .allowed
+    case OSStatus(errAEEventNotPermitted): return .denied
+    case OSStatus(procNotFound): return .mailNotRunning
+    default: return .notAsked
+    }
+}
+
+/// Replaces this process with a fresh copy of itself, which then sees the new permission.
+func relaunch() -> Never {
+    var args: [UnsafeMutablePointer<CChar>?] = [strdup(selfPath), nil]
+    execv(selfPath, &args)
+    exit(1)   // launchd restarts us after a failure exit
+}
+
+func label(_ text: String, size: CGFloat = 13, bold: Bool = false, secondary: Bool = false) -> NSTextField {
+    let t = NSTextField(wrappingLabelWithString: text)
+    t.font = bold ? .boldSystemFont(ofSize: size) : .systemFont(ofSize: size)
+    if secondary { t.textColor = .secondaryLabelColor }
+    t.preferredMaxLayoutWidth = 440
+    t.isSelectable = false
+    return t
+}
+
+final class SetupController: NSObject, NSWindowDelegate {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let axStatus = label("", secondary: true)
+    let mailStatus = label("", secondary: true)
+    lazy var settingsButton = NSButton(title: "Open System Settings", target: self, action: #selector(openAccessibility))
+    lazy var finderButton = NSButton(title: "Show App in Finder", target: self, action: #selector(showInFinder))
+    lazy var mailButton = NSButton(title: "Allow Control of Mail", target: self, action: #selector(allowMail))
+    lazy var doneButton = NSButton(title: "Start Gmail Keys", target: self, action: #selector(done))
+    var axOK = false
+    var askedSystem = false
+    var askingMail = false
+
+    func show() {
+        window.title = "Set Up Gmail Keys"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        doneButton.keyEquivalent = "\r"
+        doneButton.isEnabled = false
+
+        func step(_ n: String, _ title: String, _ body: String, _ buttons: [NSView], _ status: NSTextField) -> NSStackView {
+            let row = NSStackView(views: buttons + [status])
+            row.spacing = 8
+            let s = NSStackView(views: [label("\(n)  \(title)", bold: true), label(body), row])
+            s.orientation = .vertical
+            s.alignment = .leading
+            s.spacing = 6
+            return s
+        }
+
+        let stack = NSStackView(views: [
+            label("Gmail Keys needs two permissions before its shortcuts work in Mail.", size: 13),
+            step("1", "Let Gmail Keys see your keystrokes",
+                 "In System Settings, click Privacy & Security, then Device Control and Data Access "
+                 + "(called Accessibility on older macOS), and turn on Gmail Keys. If it isn't in the list, "
+                 + "click + and choose GmailKeys from the Applications folder in your home folder, "
+                 + "or drag it in from Finder.",
+                 [settingsButton, finderButton], axStatus),
+            step("2", "Let Gmail Keys control Mail",
+                 "Used by v (move to mailbox) and g (go to a mailbox). Click the button and choose Allow.",
+                 [mailButton], mailStatus),
+            label("When both are done, click Start. Then in Mail, press ? to see every shortcut. "
+                  + "⌃⌥⌘G turns Gmail Keys off and on.", secondary: true),
+            doneButton,
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 18
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+        stack.setCustomSpacing(10, after: stack.views[0])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = window.contentView!
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            content.widthAnchor.constraint(equalToConstant: 500),
+        ])
+
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        poll()
+    }
+
+    func poll() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ax = trustedNow()
+            let mail = mailPermission(ask: false)
+            DispatchQueue.main.async {
+                guard self.window.isVisible else { return }
+                self.update(ax: ax, mail: mail)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.poll() }
+            }
+        }
+    }
+
+    func update(ax: Bool, mail: MailPermission) {
+        axOK = ax
+        axStatus.stringValue = ax ? "✓ Done" : "Waiting…"
+        axStatus.textColor = ax ? .systemGreen : .secondaryLabelColor
+        settingsButton.isHidden = ax
+        finderButton.isHidden = ax
+        doneButton.isEnabled = ax
+        if askingMail { return }
+        switch mail {
+        case .allowed:
+            mailStatus.stringValue = "✓ Done"; mailStatus.textColor = .systemGreen; mailButton.isHidden = true
+        case .denied:
+            mailStatus.stringValue = "Turned off. Turn it on in Privacy & Security › Automation › Gmail Keys."
+            mailStatus.textColor = .secondaryLabelColor
+            mailButton.title = "Open Automation Settings"; mailButton.isHidden = false
+        case .notAsked, .mailNotRunning:
+            mailStatus.stringValue = ""; mailButton.isHidden = false
+        }
+    }
+
+    @objc func openAccessibility() {
+        // The system prompt adds Gmail Keys to the list and links to the right page.
+        // After that, open the page directly.
+        if !askedSystem {
+            askedSystem = true
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        } else if let url = URL(string: accessibilityPane) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func showInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    @objc func allowMail() {
+        if mailButton.title == "Open Automation Settings" {
+            if let url = URL(string: automationPane) { NSWorkspace.shared.open(url) }
+            return
+        }
+        askingMail = true
+        mailStatus.stringValue = "Opening Mail…"
+        let ask = {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = mailPermission(ask: true)
+                DispatchQueue.main.async {
+                    self.askingMail = false
+                    self.update(ax: self.axOK, mail: result)
+                    NSApp.activate(ignoringOtherApps: true)
+                    self.window.makeKeyAndOrderFront(nil)
+                }
+            }
+        }
+        if mailPermission(ask: false) == .mailNotRunning,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: mailBundleID) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: ask)
+            }
+        } else {
+            ask()
+        }
+    }
+
+    @objc func done() { window.close() }
+
+    func windowWillClose(_ notification: Notification) {
+        if axOK {
+            NSLog("GmailKeys: set up, restarting")
+            relaunch()
+        }
+        NSLog("GmailKeys: setup closed without Accessibility; quitting until next login")
+        exit(0)   // a clean exit: launchd leaves us stopped
+    }
+}
+
+var setup: SetupController?
+
 // MARK: - Startup
 
-func waitForAccessibility() {
-    // Show the system prompt once per build, not on every launchd relaunch.
-    let exe = Bundle.main.executablePath ?? CommandLine.arguments[0]
-    let built = ((try? FileManager.default.attributesOfItem(atPath: exe)[.modificationDate]) as? Date)?
-        .timeIntervalSince1970 ?? 0
-    let prefs = UserDefaults.standard
-    let shouldPrompt = prefs.double(forKey: "promptedForBuild") != built
-    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: shouldPrompt] as CFDictionary
-    if AXIsProcessTrustedWithOptions(opts) { return }
-    if shouldPrompt { prefs.set(built, forKey: "promptedForBuild") }
-    // AXIsProcessTrusted() caches its answer per process, so polling never sees a
-    // later grant. Exit instead; launchd's KeepAlive relaunches us and the new
-    // process checks again.
-    NSLog("GmailKeys: no Accessibility permission yet — exiting so launchd retries")
-    Thread.sleep(forTimeInterval: 5)
-    exit(1)
+if CommandLine.arguments.contains("--check-trust") { exit(AXIsProcessTrusted() ? 0 : 1) }
+
+// Opened from Finder rather than by the login agent: hand off to the agent so
+// only one copy ever runs. It restarts and shows setup again if needed.
+if ProcessInfo.processInfo.environment["GMAILKEYS_AGENT"] == nil {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = ["kickstart", "-k", "gui/\(getuid())/local.gmailkeys"]
+    p.standardError = FileHandle.nullDevice
+    if (try? p.run()) != nil {
+        p.waitUntilExit()
+        if p.terminationStatus == 0 { exit(0) }
+    }
+    // No agent installed: run here.
 }
 
-waitForAccessibility()
+/// Opening GmailKeys.app while it's already running lands here.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if setup == nil { notify("Gmail Keys is running. In Mail, press ? to see the shortcuts.") }
+        return true
+    }
+}
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)   // no Dock icon, but can show the move picker
+let appDelegate = AppDelegate()
+app.delegate = appDelegate
+app.setActivationPolicy(.accessory)   // no Dock icon, but can show windows
 
-let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
-guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
-                                  place: .headInsertEventTap,
-                                  options: .defaultTap,
-                                  eventsOfInterest: mask,
-                                  callback: callback,
-                                  userInfo: nil) else {
-    NSLog("GmailKeys: could not create event tap (check Accessibility permission)")
-    exit(1)
+func startEventTap() -> Bool {
+    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+    guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
+                                      place: .headInsertEventTap,
+                                      options: .defaultTap,
+                                      eventsOfInterest: mask,
+                                      callback: callback,
+                                      userInfo: nil) else { return false }
+    eventTap = tap
+    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    CGEvent.tapEnable(tap: tap, enable: true)
+    return true
 }
-eventTap = tap
-let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-CGEvent.tapEnable(tap: tap, enable: true)
-NSLog("GmailKeys: running")
+
+if AXIsProcessTrusted() && startEventTap() {
+    NSLog("GmailKeys: running")
+} else {
+    NSLog("GmailKeys: no Accessibility permission, showing setup")
+    setup = SetupController()
+    setup?.show()
+}
 app.run()

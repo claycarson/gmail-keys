@@ -33,13 +33,15 @@ Most keys press Mail's own menu shortcut for you, so `e` is Mail's Archive (`⌃
 
 ## Install
 
-You need the Xcode Command Line Tools for the Swift compiler. If you're not sure you have them, run this and follow the prompt:
+**1. Get the Swift compiler.** Gmail Keys is built on your Mac, which needs Apple's Command Line Tools. If you're not sure you have them, open Terminal and run:
 
 ```sh
 xcode-select --install
 ```
 
-Then:
+If a window appears, click Install and wait for it to finish. If it says the tools are already installed, you're set.
+
+**2. Download and install.** In Terminal:
 
 ```sh
 git clone https://github.com/claycarson/gmail-keys.git
@@ -47,12 +49,18 @@ cd gmail-keys
 ./install.sh
 ```
 
-The script builds `GmailKeys.app`, installs it in the Applications folder inside your home folder, and starts it now and at every login. Then it opens the Accessibility settings, where you need to do two things by hand:
+This builds `GmailKeys.app`, puts it in the Applications folder inside your home folder, and starts it now and at every login. It has no Dock icon.
 
-1. **Allow Accessibility.** In System Settings, click **Privacy & Security** in the sidebar, then the row called **Device Control and Data Access**. On older macOS this row is called **Accessibility**; the item with that name near the top of the sidebar is a different page. Turn on **Gmail Keys**. If it isn't in the list, click **+**, press `⌘⇧G`, paste `~/Applications/GmailKeys.app`, and click Open. The helper picks up the permission within about 10 seconds. You don't need to restart anything.
-2. **Allow it to control Mail.** The first time you press `v` or `g` in Mail, macOS asks whether it can control Mail. Click OK. Those two keys use AppleScript, and the rest don't need this permission.
+**3. Follow the Set Up Gmail Keys window.** A window opens and walks you through two permissions. Each step shows **✓ Done** once macOS has it.
 
-To check it works, open Mail, click a message in the list, and press `?`.
+- **Let Gmail Keys see your keystrokes.** Click **Open System Settings**. macOS shows its own dialog: click **Open System Settings** there too. Under **Privacy & Security**, open **Device Control and Data Access** (called **Accessibility** on older macOS), and turn on **Gmail Keys**. macOS asks for your password or Touch ID.
+  - Don't use the **Accessibility** item near the top of the Settings sidebar. That page is for vision and hearing features.
+  - If Gmail Keys isn't in the list, click **+** below it and choose **GmailKeys** from the Applications folder in your home folder. You can also click **Show App in Finder** in the setup window and drag the app into the list.
+- **Let Gmail Keys control Mail.** Click **Allow Control of Mail**, then **Allow** in the dialog. This opens Mail if it isn't running. Only `v` and `g` need this.
+
+**4. Click Start Gmail Keys.** Open Mail, click a message in the list, and press `?` to see every shortcut.
+
+If you close the setup window before it's done, open **GmailKeys** from the Applications folder in your home folder and the window comes back. Opening the app while it's already running just confirms it with a notification.
 
 ## Updating
 
@@ -62,9 +70,9 @@ git pull
 ./install.sh
 ```
 
-If you have an Apple Development or Developer ID certificate in your keychain (anyone signed into Xcode with an Apple ID has one), `install.sh` signs with it, and the Accessibility permission carries over to new builds.
+If you have an Apple Development or Developer ID certificate in your keychain (anyone signed into Xcode with an Apple ID has one), `install.sh` signs with it, and your permissions carry over to the new build.
 
-Without one, the helper is signed ad hoc, and macOS treats each build as a new program. `install.sh` clears the old permission when it updates an ad-hoc build, so **turn Gmail Keys back on in Accessibility after each update** (step 1 above).
+Without one, the app is signed ad hoc, and macOS treats each build as a new program. `install.sh` clears the old permission, and the setup window opens again so you can turn it back on.
 
 ## Uninstall
 
@@ -72,26 +80,27 @@ Without one, the helper is signed ad hoc, and macOS treats each build as a new p
 ./install.sh uninstall
 ```
 
-This removes the app, the login item, and its Accessibility and Automation permissions.
+This removes the app, the login item, and its permissions.
 
 ## Troubleshooting
 
-**Nothing happens.** Check the log:
+**The keys do nothing.**
+
+- Make sure Mail is the frontmost app and a message in the list is selected. The keys are ignored while you're typing in a field or writing a message.
+- Press `⌃⌥⌘G`. You may have turned Gmail Keys off.
+- Open **GmailKeys** from the Applications folder in your home folder. If a permission is missing, the setup window opens and shows which one.
+
+**Gmail Keys is switched on in Settings, but setup still says Waiting.** The entry is left over from an earlier build, and switching it off and on doesn't fix that. Run `./install.sh uninstall`, then `./install.sh`, and go through setup again.
+
+**`v` or `g` does nothing.** You may have said no to "control Mail". Turn it back on in System Settings › Privacy & Security › Automation › Gmail Keys › Mail.
+
+**Still stuck?** The log says what it's doing:
 
 ```sh
 tail /tmp/gmailkeys.log
 ```
 
-- `running` means it's working. Make sure Mail is frontmost and the focus is on the message list, not in the search field. Press `⌃⌥⌘G` in case you turned it off.
-- `no Accessibility permission yet` means step 1 isn't done. If Gmail Keys is already switched on, the permission is left over from an earlier build, and switching it off and on won't fix it. Run `./install.sh uninstall`, then `./install.sh`, and turn it on again.
-
-**`v` or `g` does nothing.** You may have declined the "control Mail" prompt. Turn it back on in System Settings › Privacy & Security › Automation, under **Gmail Keys** › Mail.
-
-**Restart the helper by hand:**
-
-```sh
-launchctl kickstart -k gui/$(id -u)/local.gmailkeys
-```
+`running` means the shortcuts are on. `showing setup` means a permission is missing.
 
 ## How it works
 
