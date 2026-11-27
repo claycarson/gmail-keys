@@ -2,7 +2,7 @@
 
 ## What's done
 
-- Gmail-style single-key shortcuts for Apple Mail, as one Swift file (`GmailKeys.swift`) plus `install.sh`. Public on GitHub at claycarson/gmail-keys, every commit pushed (latest 3dee6c6).
+- Gmail-style single-key shortcuts for Apple Mail, as one Swift file (`GmailKeys.swift`) plus `install.sh`. Public on GitHub at claycarson/gmail-keys, every commit pushed (latest 50b06bc).
 - Installs as `~/Applications/Gmail Keys for Mail.app`:
   - LSUIElement, so no Dock icon. Bundle ID `local.gmailkeys`; the executable is also named `Gmail Keys for Mail`.
   - Started by the LaunchAgent `~/Library/LaunchAgents/local.gmailkeys.plist`, which sets `GMAILKEYS_AGENT=1` and `KeepAlive` → `SuccessfulExit=false`.
@@ -16,12 +16,20 @@
   - It polls every 1.5 s, and each step ticks to ✓ Done once granted.
   - The Start button calls `execv`s itself to restart into run mode.
   - Closing the window before Accessibility is granted exits 0, so launchd leaves the app stopped.
+- `x` checks messages, Gmail style (50b06bc). Gmail Keys keeps the checked list itself, as AppleScript message references on `selectionQueue`, and shows checked messages plus the current one as Mail's selection.
+  - `j`/`k` while messages are checked (`moveCursor`) collapse the selection to the current message, send the arrow key, read the new selection, then set it to checked + the new message.
+  - `e`, `#`, `!` and `v` set the selection to the checked messages only and then clear the checks (`onChecked`). `s`, `I` and `U` keep the checks (`keep: true`).
+  - Esc (keyCode 53) restores the selection to the current message and clears the checks. A left click in Mail clears them too; the tap now also listens for `leftMouseDown`.
+  - `g` navigation clears the checks.
+  - `CheckHUD` is a non-activating NSPanel at the bottom of the screen that shows "N checked".
+  - The reference round-trip was tested against Mail from the shell. The key presses have NOT been tested by hand.
 - Opening the app from Finder runs `launchctl kickstart -k gui/<uid>/local.gmailkeys` and exits, so only one copy ever runs. If it's already running, reopening it shows a "running" notification.
 - The README covers a step-by-step install that matches the setup window, plus updating, uninstall and troubleshooting.
 - The machine-setup repo (`~/Documents/Repositories/macintosh`) clones the repo and runs `install.sh` from its `setup.sh`, and its README points at the setup window. Both are pushed.
 
 ## What's next
 
+- Hand-test `x` in Mail: `x`, `j`, `x`, `e`; Esc; a click; shift-select then `x`. Watch the `j`/`k` latency, which is about 3 osascript calls per press. If it's too slow, move the scripts in-process with NSAppleScript on a dedicated thread.
 - Run the full new-user flow once and watch the setup window end to end. It has never been seen on screen, because the permission was already granted on the dev Mac.
   ```
   ~/Documents/Repositories/gmail-keys/install.sh uninstall
@@ -39,6 +47,8 @@ None. The leftover lowercase `gmailkeys` entry can only be removed by hand, beca
 
 ## Files modified
 
+- `GmailKeys.swift`: the `// MARK: - x: check messages` section (after `var picker`), plus the keymap, the Esc/`g` handling in `handle()`, the mouse clause in `callback`, and the tap mask. `runAppleScriptCapturing` gained `sourceForm:` (`-ss`).
+- `README.md`: the `x` row in the shortcuts table and a paragraph in How it works.
 - `GmailKeys.swift`: picker cell (`makeCell`), and everything from `// MARK: - Setup window` to the end. That covers `trustedNow`, `mailPermission`, `relaunch`, `SetupController`, `AppDelegate`, startup and `startEventTap`.
 - `install.sh`:
   - New variables `NAME` and `OLD_APP` (the pre-rename `GmailKeys.app`, removed on install and uninstall).
@@ -50,6 +60,9 @@ None. The leftover lowercase `gmailkeys` entry can only be removed by hand, beca
 
 ## Key decisions made
 
+- **How `x` refers to messages.** `osascript -ss` returns `message id N of mailbox "…" of account id "…"`. Compiling that text back FAILS with "Expected “:”, etc. but found number (-2741)", because `message id` is also a property in Mail's dictionary. `refPattern` rebuilds each reference as `«class mssg» id N of …`.
+- **Actions apply to the checked messages only (Gmail behavior)**, even though the current message is highlighted too. Clay had accepted acting on everything selected; this is safer, especially for `#`, and the HUD count shows exactly what an action will hit.
+- **Why not System Events or Accessibility for selection.** System Events couldn't see Mail's windows from the shell (-1719), and Mail's `selected messages` property can be both read and set.
 - **An app bundle, not a bare executable.** For a bare executable, the Accessibility entry kept the cdhash of the *first* build even after removing it with − and re-adding it with +. `tccutil` can't reset it either, because there's no bundle ID. A bundle with a certificate-based designated requirement (identifier plus certificate leaf) keeps its grant across rebuilds and renames, which is how the rename kept working without re-granting.
 - **Ask a child process, not `AXIsProcessTrusted()`.** That call caches its answer for the life of the process, so the setup window spawns `<exe> --check-trust` each time it polls.
 - **A setup window instead of exit-and-retry.** The old loop (exit 1 and let launchd relaunch every 10 s) re-showed the system prompt over and over, and gave no guidance about where to click.
