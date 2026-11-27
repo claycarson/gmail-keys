@@ -203,7 +203,7 @@ func refreshMailboxes(then: (() -> Void)? = nil) {
     }
 }
 
-let prefs = UserDefaults(suiteName: "local.gmailkeys")!
+let prefs = UserDefaults.standard
 var recentMailboxes: [String] {
     get { prefs.stringArray(forKey: "recentMailboxes") ?? [] }
     set { prefs.set(Array(newValue.prefix(20)), forKey: "recentMailboxes") }
@@ -561,7 +561,7 @@ func waitForAccessibility() {
     let exe = Bundle.main.executablePath ?? CommandLine.arguments[0]
     let built = ((try? FileManager.default.attributesOfItem(atPath: exe)[.modificationDate]) as? Date)?
         .timeIntervalSince1970 ?? 0
-    let prefs = UserDefaults(suiteName: "local.gmailkeys")!
+    let prefs = UserDefaults.standard
     let shouldPrompt = prefs.double(forKey: "promptedForBuild") != built
     let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: shouldPrompt] as CFDictionary
     if AXIsProcessTrustedWithOptions(opts) { return }

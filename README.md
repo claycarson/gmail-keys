@@ -49,7 +49,7 @@ cd gmail-keys
 
 The script builds `GmailKeys.app`, installs it in the Applications folder inside your home folder, and starts it now and at every login. Then it opens the Accessibility settings, where you need to do two things by hand:
 
-1. **Allow Accessibility.** In System Settings › Privacy & Security › Accessibility, turn on **Gmail Keys**. If it isn't in the list, click **+**, press `⌘⇧G`, paste `~/Applications/GmailKeys.app`, and click Open. The helper picks up the permission within about 10 seconds. You don't need to restart anything.
+1. **Allow Accessibility.** In System Settings, click **Privacy & Security** in the sidebar, then the row called **Device Control and Data Access**. On older macOS this row is called **Accessibility**; the item with that name near the top of the sidebar is a different page. Turn on **Gmail Keys**. If it isn't in the list, click **+**, press `⌘⇧G`, paste `~/Applications/GmailKeys.app`, and click Open. The helper picks up the permission within about 10 seconds. You don't need to restart anything.
 2. **Allow it to control Mail.** The first time you press `v` or `g` in Mail, macOS asks whether it can control Mail. Click OK. Those two keys use AppleScript, and the rest don't need this permission.
 
 To check it works, open Mail, click a message in the list, and press `?`.
