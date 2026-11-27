@@ -627,7 +627,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     var askingMail = false
 
     func show() {
-        window.title = "Set Up Gmail Keys"
+        window.title = "Set Up Gmail Keys for Mail"
         window.isReleasedWhenClosed = false
         window.delegate = self
 
@@ -648,8 +648,8 @@ final class SetupController: NSObject, NSWindowDelegate {
             label("Gmail Keys needs two permissions before its shortcuts work in Mail.", size: 13),
             step("1", "Let Gmail Keys see your keystrokes",
                  "In System Settings, click Privacy & Security, then Device Control and Data Access "
-                 + "(called Accessibility on older macOS), and turn on Gmail Keys. If it isn't in the list, "
-                 + "click + and choose GmailKeys from the Applications folder in your home folder, "
+                 + "(called Accessibility on older macOS), and turn on Gmail Keys for Mail. If it isn't in the list, "
+                 + "click + and choose Gmail Keys for Mail from the Applications folder in your home folder, "
                  + "or drag it in from Finder.",
                  [settingsButton, finderButton], axStatus),
             step("2", "Let Gmail Keys control Mail",
@@ -705,7 +705,7 @@ final class SetupController: NSObject, NSWindowDelegate {
         case .allowed:
             mailStatus.stringValue = "✓ Done"; mailStatus.textColor = .systemGreen; mailButton.isHidden = true
         case .denied:
-            mailStatus.stringValue = "Turned off. Turn it on in Privacy & Security › Automation › Gmail Keys."
+            mailStatus.stringValue = "Turned off. Turn it on in Privacy & Security › Automation › Gmail Keys for Mail."
             mailStatus.textColor = .secondaryLabelColor
             mailButton.title = "Open Automation Settings"; mailButton.isHidden = false
         case .notAsked, .mailNotRunning:

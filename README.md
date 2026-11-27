@@ -49,18 +49,18 @@ cd gmail-keys
 ./install.sh
 ```
 
-This builds `GmailKeys.app`, puts it in the Applications folder inside your home folder, and starts it now and at every login. It has no Dock icon.
+This builds an app called **Gmail Keys for Mail**, puts it in the Applications folder inside your home folder, and starts it now and at every login. It has no Dock icon.
 
-**3. Follow the Set Up Gmail Keys window.** A window opens and walks you through two permissions. Each step shows **✓ Done** once macOS has it.
+**3. Follow the Set Up Gmail Keys for Mail window.** A window opens and walks you through two permissions. Each step shows **✓ Done** once macOS has it.
 
-- **Let Gmail Keys see your keystrokes.** Click **Open System Settings**. macOS shows its own dialog: click **Open System Settings** there too. Under **Privacy & Security**, open **Device Control and Data Access** (called **Accessibility** on older macOS), and turn on **Gmail Keys**. macOS asks for your password or Touch ID.
+- **Let Gmail Keys see your keystrokes.** Click **Open System Settings**. macOS shows its own dialog: click **Open System Settings** there too. Under **Privacy & Security**, open **Device Control and Data Access** (called **Accessibility** on older macOS), and turn on **Gmail Keys for Mail**. macOS asks for your password or Touch ID.
   - Don't use the **Accessibility** item near the top of the Settings sidebar. That page is for vision and hearing features.
-  - If Gmail Keys isn't in the list, click **+** below it and choose **GmailKeys** from the Applications folder in your home folder. You can also click **Show App in Finder** in the setup window and drag the app into the list.
+  - If Gmail Keys for Mail isn't in the list, click **+** below it and choose **Gmail Keys for Mail** from the Applications folder in your home folder. You can also click **Show App in Finder** in the setup window and drag the app into the list.
 - **Let Gmail Keys control Mail.** Click **Allow Control of Mail**, then **Allow** in the dialog. This opens Mail if it isn't running. Only `v` and `g` need this.
 
 **4. Click Start Gmail Keys.** Open Mail, click a message in the list, and press `?` to see every shortcut.
 
-If you close the setup window before it's done, open **GmailKeys** from the Applications folder in your home folder and the window comes back. Opening the app while it's already running just confirms it with a notification.
+If you close the setup window before it's done, open **Gmail Keys for Mail** from the Applications folder in your home folder and the window comes back. Opening the app while it's already running just confirms it with a notification.
 
 ## Updating
 
@@ -88,11 +88,13 @@ This removes the app, the login item, and its permissions.
 
 - Make sure Mail is the frontmost app and a message in the list is selected. The keys are ignored while you're typing in a field or writing a message.
 - Press `⌃⌥⌘G`. You may have turned Gmail Keys off.
-- Open **GmailKeys** from the Applications folder in your home folder. If a permission is missing, the setup window opens and shows which one.
+- Open **Gmail Keys for Mail** from the Applications folder in your home folder. If a permission is missing, the setup window opens and shows which one.
 
-**Gmail Keys is switched on in Settings, but setup still says Waiting.** The entry is left over from an earlier build, and switching it off and on doesn't fix that. Run `./install.sh uninstall`, then `./install.sh`, and go through setup again.
+**Gmail Keys for Mail is switched on in Settings, but setup still says Waiting.** The entry is left over from an earlier build, and switching it off and on doesn't fix that. Run `./install.sh uninstall`, then `./install.sh`, and go through setup again.
 
-**`v` or `g` does nothing.** You may have said no to "control Mail". Turn it back on in System Settings › Privacy & Security › Automation › Gmail Keys › Mail.
+**`v` or `g` does nothing.** You may have said no to "control Mail". Turn it back on in System Settings › Privacy & Security › Automation › Gmail Keys for Mail › Mail.
+
+**Settings also lists `gmailkeys` (lowercase) or `GmailKeys`.** Those are from older versions. Select each one and click **−**. Only **Gmail Keys for Mail** is needed.
 
 **Still stuck?** The log says what it's doing:
 
