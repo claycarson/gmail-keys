@@ -10,7 +10,7 @@ BIN="$APP/Contents/MacOS/GmailKeys"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 OLD_DEST="$HOME/Library/Application Support/GmailKeys"   # pre-app layout
 DOMAIN="gui/$(id -u)"
-AX_PANE="x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+AX_PANE="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
 
 stop_agent() { launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; }
 
@@ -103,7 +103,8 @@ launchctl bootstrap "$DOMAIN" "$PLIST"
 echo
 echo "Installed $APP and started it."
 echo
-echo "1. Turn on 'Gmail Keys' in System Settings > Privacy & Security > Accessibility."
+echo "1. In System Settings, click Privacy & Security in the sidebar, then Accessibility"
+echo "   (not the Accessibility item near the top of the sidebar). Turn on 'Gmail Keys'."
 echo "   If it isn't listed, click + and choose GmailKeys in your home folder's Applications."
 echo "   It starts working within about 10 seconds. No restart needed."
 echo "2. The first time you press v or g in Mail, allow it to control Mail."
