@@ -38,10 +38,12 @@ This is what `x` is meant to do. If it does something else, that's a bug.
 
 - `x` checks the highlighted message. A conversation is one checked row, and actions apply to the whole conversation. `x` on a checked message unchecks it.
 - If you've highlighted several messages with shift-click or ⌘-click and nothing is checked yet, `x` checks all of them.
-- A panel at the bottom center of Mail's window lists the checked subjects. It stays put when you switch to another window or app.
-- Checks live only in the panel. Mail's blue highlight is just the message you're on, so `j` / `k` and clicking move it without touching the checks.
+- Checked messages get Mail's gray flag so you can spot them in the list. On a Gmail account that also stars them in Gmail while they're checked. When the checks clear, each message gets its own flag back (or none), and that happens before `e`, `#`, `!` or `v` act, so nothing is archived or moved with the gray flag. If the app quits while messages are checked, it puts their flags back the next time it starts.
+- A panel at the bottom center of Mail's window lists the checked subjects. It sits on Mail's window: it stays when you switch to another app, and that app's windows cover it the same way they cover Mail.
+- Mail's blue highlight is just the message you're on, so `j` / `k` and clicking move it without touching the checks.
 - `e`, `#`, `!`, `v`, `s`, `I` and `U` act on the checked messages only. With nothing checked, they act on what Mail has highlighted.
 - After `e`, `#`, `!` or `v`, the checks clear and Mail moves on to the next message. After `s`, `I` or `U`, the checks stay.
+- `s` on checked messages sets the flag they keep when the checks clear: flagged, unless they all are already, then unflagged. The panel marks those rows with ⚑, since the gray flag stays until then.
 - `Esc` clears the checks, and so does any `g` navigation.
 - If a checked message isn't in the list on screen (you've switched mailboxes, say), nothing happens and a notification says why.
 

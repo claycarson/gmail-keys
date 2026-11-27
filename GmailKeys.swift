@@ -10,6 +10,7 @@
 
 import Cocoa
 import ApplicationServices
+import OSAKit
 
 // MARK: - Config
 
@@ -67,7 +68,7 @@ var compiledScripts: [String: NSAppleScript] = [:]   // owned by scriptQueue
 /// Runs `source` and returns its result as text. Blocks; call off the main thread
 /// or use `runScriptAsync`.
 @discardableResult
-func runScript(_ source: String) -> String {
+func runScript(_ source: String, cache: Bool = true) -> String {
     scriptQueue.sync {
         let script: NSAppleScript
         if let cached = compiledScripts[source] {
@@ -79,13 +80,25 @@ func runScript(_ source: String) -> String {
                 NSLog("GmailKeys: AppleScript didn't compile: \(err ?? [:])")
                 return ""
             }
-            compiledScripts[source] = s
+            if cache { compiledScripts[source] = s }
             script = s
         }
         var err: NSDictionary?
         let result = script.executeAndReturnError(&err)
         if let err { NSLog("GmailKeys: AppleScript failed: \(err)") }
         return result.stringValue ?? ""
+    }
+}
+
+/// Runs `source` and returns AppleScript's display form, the text `osascript -ss`
+/// prints. Unlike `stringValue`, that keeps message references as text.
+func runScriptDisplay(_ source: String) -> String {
+    scriptQueue.sync {
+        var err: NSDictionary?
+        var out: NSAttributedString?
+        _ = OSAScript(source: source).executeAndReturnDisplayValue(&out, error: &err)
+        if let err { NSLog("GmailKeys: AppleScript failed: \(err)") }
+        return out?.string ?? ""
     }
 }
 
@@ -331,8 +344,7 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         selectionQueue.async {
             if checkedOnly {
                 guard selectChecked() else { return }
-                checks = []
-                publishChecks()
+                finishChecks()
             }
             // Mail's own Move to menu: on Gmail a scripted move only adds a label.
             let ok = pressMoveMenu(mb)
@@ -414,12 +426,84 @@ var picker: MovePicker?
 // wrong rows in All Inboxes, and AppleScript actions see every Gmail message
 // as its All Mail copy, so a scripted move or archive only adds a label.
 
-/// One checked row of Mail's list. A conversation is one row.
-struct Check { let key: String; let subject: String }
+/// One checked row of Mail's list. A conversation is one row; `refs` are its
+/// messages as AppleScript references.
+struct Check { let key: String; let subject: String; var refs: [String] = [] }
 
 let selectionQueue = DispatchQueue(label: "gmailkeys.selection")   // owns `checks`
 var checks: [Check] = []
 var checking = false           // main-thread mirror of !checks.isEmpty
+
+// MARK: Gray flags on checked messages
+//
+// Checked messages get Mail's gray flag so they stand out in the list. For Gmail
+// that's a star while they're checked (Clay OK'd it, 2026-11-27). `flagWas`
+// remembers each message's own flag (-1 none, else Mail's flag index) and is
+// saved, so a crash is cleaned up at the next launch.
+
+let grayFlag = 6
+var flagWas: [String: Int] = (prefs.dictionary(forKey: "flagWas") as? [String: Int]) ?? [:]   // selectionQueue
+
+func saveFlagWas() { prefs.set(flagWas, forKey: "flagWas") }
+
+/// Base subject for matching a message to its conversation row.
+func baseSubject(_ s: String) -> String {
+    var t = s.trimmingCharacters(in: .whitespaces).lowercased()
+    while let r = t.range(of: #"^(re|fwd|fw|aw|sv)\s*:\s*"#, options: .regularExpression) { t.removeSubrange(r) }
+    return t
+}
+
+/// The messages Mail has highlighted: reference, own flag, subject.
+func readSelectedMessages() -> [(ref: String, flag: Int, subject: String)] {
+    let text = runScriptDisplay("""
+        tell application "Mail"
+          set out to {}
+          repeat with m in (get selected messages of message viewer 1)
+            set f to -1
+            if flagged status of m then set f to flag index of m
+            set end of out to {contents of m, f, subject of m}
+          end repeat
+          return out
+        end tell
+        """)
+    let q = #""((?:[^"\\]|\\.)*)""#
+    let pattern = #"\{message id (\d+) of mailbox "# + q + #" of account id "# + q + #"(?: of application "Mail")?, (-?\d+), "# + q + #"\}"#
+    guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+    let ns = text as NSString
+    return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { m in
+        let g = { (i: Int) in ns.substring(with: m.range(at: i)) }
+        let ref = "«class mssg» id \(g(1)) of mailbox \"\(g(2))\" of account id \"\(g(3))\""
+        let subject = g(5).replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+        return (ref, Int(g(4)) ?? -1, subject)
+    }
+}
+
+/// Sets each reference's flag (-1 clears it). One script, errors skipped per message.
+func setFlags(_ flags: [(String, Int)]) {
+    guard !flags.isEmpty else { return }
+    let lines = flags.map { ref, f in
+        f < 0 ? "try\n set flagged status of (\(ref)) to false\nend try"
+              : "try\n set flag index of (\(ref)) to \(f)\nend try"
+    }
+    runScript("tell application \"Mail\"\n" + lines.joined(separator: "\n") + "\nend tell", cache: false)
+}
+
+/// Puts back the own flags of `refs` and forgets them.
+func restoreFlags(_ refs: [String]) {
+    let pairs = refs.compactMap { r in flagWas[r].map { (r, $0) } }
+    setFlags(pairs)
+    for r in refs { flagWas[r] = nil }
+    saveFlagWas()
+}
+
+/// After a crash or quit with messages checked.
+func restoreLeftoverFlags() {
+    selectionQueue.async {
+        guard !flagWas.isEmpty else { return }
+        NSLog("GmailKeys: restoring \(flagWas.count) flags left from last run")
+        restoreFlags(Array(flagWas.keys))
+    }
+}
 
 func mailAXApp() -> AXUIElement? {
     guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID)
@@ -481,7 +565,11 @@ func rowInfo(_ row: AXUIElement) -> RowInfo {
 
 /// Call on selectionQueue.
 func publishChecks() {
-    let list = checks.map { $0.subject.isEmpty ? "(no subject)" : $0.subject }
+    let list = checks.map { c -> String in
+        let subject = c.subject.isEmpty ? "(no subject)" : c.subject
+        let flagged = !c.refs.isEmpty && c.refs.allSatisfy { (flagWas[$0] ?? -1) >= 0 }
+        return flagged ? "⚑ " + subject : subject
+    }
     DispatchQueue.main.async {
         checking = !list.isEmpty
         if list.isEmpty { checkHUD.hide() } else { checkHUD.show(list) }
@@ -500,16 +588,43 @@ func toggleCheck() {
         }
         let keys = Set(picked.map(\.key))
         if checks.contains(where: { keys.contains($0.key) }) {
+            let removed = checks.filter { keys.contains($0.key) }
             checks.removeAll { keys.contains($0.key) }
-        } else {
-            checks += picked
+            publishChecks()
+            restoreFlags(removed.flatMap(\.refs))
+            return
         }
-        publishChecks()
+        var added = picked
+        checks += added
+        publishChecks()   // the panel first; flags follow
+        let messages = readSelectedMessages()
+        for m in messages {
+            let base = baseSubject(m.subject)
+            let i = added.firstIndex { baseSubject($0.subject) == base } ?? 0
+            added[i].refs.append(m.ref)
+            if flagWas[m.ref] == nil { flagWas[m.ref] = m.flag }
+        }
+        saveFlagWas()
+        for c in added { if let i = checks.firstIndex(where: { $0.key == c.key }) { checks[i].refs = c.refs } }
+        setFlags(messages.map { ($0.ref, grayFlag) })
     }
 }
 
 func clearChecks() {
-    selectionQueue.async { checks = []; publishChecks() }
+    selectionQueue.async {
+        let refs = checks.flatMap(\.refs)
+        checks = []
+        publishChecks()
+        restoreFlags(refs)
+    }
+}
+
+/// Clears the checks after an action, putting flags back first so nothing is
+/// archived, moved or deleted with the temporary gray flag. Call on selectionQueue.
+func finishChecks() {
+    restoreFlags(checks.flatMap(\.refs))
+    checks = []
+    publishChecks()
 }
 
 /// Highlights exactly the checked rows in Mail and confirms it. Call on selectionQueue.
@@ -576,20 +691,30 @@ func messageAction(menu: [String], keep: Bool = false, _ key: @escaping () -> Vo
             let table = messageList()
             let before = table.map { axRows($0, "AXSelectedRows") } ?? []
             guard selectChecked() else { return }
+            if !keep { finishChecks() }
             if !press(menuItem(menu)) {
                 NSLog("GmailKeys: no menu item \(menu.joined(separator: " > ")), sending the shortcut")
                 DispatchQueue.main.sync(execute: key)
                 if keep { Thread.sleep(forTimeInterval: 0.2) }   // the shortcut is asynchronous
             }
-            if keep {
-                if let table, !before.isEmpty {
-                    AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, before as CFArray)
-                }
-            } else {
-                checks = []
-                publishChecks()
+            if keep, let table, !before.isEmpty {
+                AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, before as CFArray)
             }
         }
+    }
+}
+
+/// s with checks: the gray flag is temporary, so s changes the flag each message
+/// gets back when the checks clear. Gmail's rule: flag all unless all are flagged.
+/// The panel marks flagged rows with ⚑.
+func flagChecked() {
+    selectionQueue.async {
+        let refs = checks.flatMap(\.refs)
+        guard !refs.isEmpty else { return }
+        let allFlagged = refs.allSatisfy { (flagWas[$0] ?? -1) >= 0 }
+        for r in refs { flagWas[r] = allFlagged ? -1 : max(flagWas[r] ?? -1, 0) }
+        saveFlagWas()
+        publishChecks()
     }
 }
 
@@ -690,7 +815,11 @@ final class CheckHUD {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .transient]
+        panel.collectionBehavior = [.moveToActiveSpace, .transient, .ignoresCycle]
+        // Re-stack whenever any app comes to the front.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.place() }
         let fx = NSVisualEffectView()
         fx.material = .hudWindow
         fx.state = .active
@@ -744,17 +873,17 @@ final class CheckHUD {
         stack.setCustomSpacing(8, after: stack.arrangedSubviews.last!)
         stack.addArrangedSubview(hints)
         place()
-        panel.orderFrontRegardless()
         if follow == nil {   // keep up if the Mail window is moved or resized
             follow = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.place() }
         }
     }
 
-    /// Mail's main (viewer) window in Cocoa screen coordinates.
-    func mailWindowFrame() -> NSRect? {
-        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).first?.processIdentifier
+    /// Mail's main (viewer) window: its frame in Cocoa coordinates, and its
+    /// window-server number if it's on screen in the current Space.
+    func mailWindow() -> (frame: NSRect, number: Int?, mailInFront: Bool)? {
+        guard let mail = NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).first
         else { return nil }
-        let app = AXUIElementCreateApplication(pid)
+        let app = AXUIElementCreateApplication(mail.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.2)
         guard let win = axElement(app, kAXMainWindowAttribute) ?? axElement(app, kAXFocusedWindowAttribute),
               let pv = axValue(win, kAXPositionAttribute), let sv = axValue(win, kAXSizeAttribute)
@@ -763,17 +892,40 @@ final class CheckHUD {
         AXValueGetValue(pv as! AXValue, .cgPoint, &pos)
         AXValueGetValue(sv as! AXValue, .cgSize, &size)
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return NSRect(x: pos.x, y: primaryHeight - pos.y - size.height, width: size.width, height: size.height)
+        let frame = NSRect(x: pos.x, y: primaryHeight - pos.y - size.height, width: size.width, height: size.height)
+        // AX and the window server both use top-left coordinates, so match on bounds.
+        let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let number = infos.first { info in
+            guard (info[kCGWindowOwnerPID as String] as? pid_t) == mail.processIdentifier,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  let b = info[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b) else { return false }
+            return abs(r.minX - pos.x) < 2 && abs(r.minY - pos.y) < 2 && abs(r.width - size.width) < 2
+        }?[kCGWindowNumber as String] as? Int
+        return (frame, number, mail.isActive)
     }
 
+    /// Sits on Mail's window: above it, and under any app in front of it.
+    /// Mail in front: floating, so Mail's own windows don't cover it. Otherwise:
+    /// a normal window stacked right above Mail's, so other apps cover it too.
+    /// Mail's window not on screen (another Space, minimized, hidden): hidden.
     func place() {
         guard !subjects.isEmpty else { return }
-        let area = mailWindowFrame() ?? NSScreen.main?.visibleFrame ?? .zero
+        guard let mail = mailWindow(), let number = mail.number else { panel.orderOut(nil); return }
+        let area = mail.frame
         let natural = stack.fittingSize
         let width = min(max(natural.width, 280), min(620, area.width - 40))
         let frame = NSRect(x: (area.midX - width / 2).rounded(), y: (area.minY + 24).rounded(),
                            width: width, height: natural.height)
         if frame != panel.frame { panel.setFrame(frame, display: true); panel.invalidateShadow() }
+        if mail.mailInFront {
+            panel.level = .floating
+            panel.orderFrontRegardless()
+        } else {
+            panel.level = .normal
+            panel.order(.above, relativeTo: number)
+        }
     }
 
     func hide() {
@@ -805,7 +957,7 @@ let keymap: [String: () -> Void] = [
     "a": { send(Key.r, [.maskShift, .maskCommand]) },        // Reply All
     "f": { send(Key.f, [.maskShift, .maskCommand]) },        // Forward
     "c": { send(Key.n, .maskCommand) },                      // New Message
-    "s": messageAction(menu: ["Message", "Flag", "Toggle Flag"], keep: true) { toggleFlagByScript() },
+    "s": { checking ? flagChecked() : messageAction(menu: ["Message", "Flag", "Toggle Flag"]) { toggleFlagByScript() }() },
     "I": markRead(true),
     "U": markRead(false),
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
@@ -1208,7 +1360,10 @@ if AXIsProcessTrusted() && startEventTap() {
     NSLog("GmailKeys: running")
     // Warm up: the first Apple Event to Mail costs ~100 ms, and the mailbox list
     // makes the first v instant. Skipped if Mail isn't open (it would launch it).
-    if !NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).isEmpty { refreshMailboxes() }
+    if !NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).isEmpty {
+        refreshMailboxes()
+        restoreLeftoverFlags()
+    }
 } else {
     NSLog("GmailKeys: no Accessibility permission, showing setup")
     setup = SetupController()
