@@ -43,7 +43,8 @@ func send(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
     }
 }
 
-/// Runs AppleScript in a separate osascript process so dialogs never block the event tap.
+/// Runs AppleScript in a separate osascript process. Only for scripts that can
+/// block (dialogs, notifications); everything else goes through `runScript`.
 func runAppleScript(_ source: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -58,26 +59,38 @@ func runAppleScript(_ source: String) {
     }
 }
 
-/// Runs AppleScript with arguments (read by `on run argv`) and returns its output.
-/// Blocks, so call it off the main thread.
-func runAppleScriptCapturing(_ source: String, args: [String] = [], sourceForm: Bool = false) -> String {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    p.arguments = (sourceForm ? ["-ss"] : []) + ["-"] + args
-    let input = Pipe(), output = Pipe()
-    p.standardInput = input
-    p.standardOutput = output
-    do {
-        try p.run()
-        input.fileHandleForWriting.write(source.data(using: .utf8)!)
-        input.fileHandleForWriting.closeFile()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return String(decoding: data, as: UTF8.self)
-    } catch {
-        NSLog("GmailKeys: osascript failed: \(error)")
-        return ""
+/// In-process AppleScript: compiled once and cached, run on one serial queue
+/// (NSAppleScript isn't thread-safe). About 10× faster than spawning osascript.
+let scriptQueue = DispatchQueue(label: "gmailkeys.applescript", qos: .userInitiated)
+var compiledScripts: [String: NSAppleScript] = [:]   // owned by scriptQueue
+
+/// Runs `source` and returns its result as text. Blocks; call off the main thread
+/// or use `runScriptAsync`.
+@discardableResult
+func runScript(_ source: String) -> String {
+    scriptQueue.sync {
+        let script: NSAppleScript
+        if let cached = compiledScripts[source] {
+            script = cached
+        } else {
+            guard let s = NSAppleScript(source: source) else { return "" }
+            var err: NSDictionary?
+            if !s.compileAndReturnError(&err) {
+                NSLog("GmailKeys: AppleScript didn't compile: \(err ?? [:])")
+                return ""
+            }
+            compiledScripts[source] = s
+            script = s
+        }
+        var err: NSDictionary?
+        let result = script.executeAndReturnError(&err)
+        if let err { NSLog("GmailKeys: AppleScript failed: \(err)") }
+        return result.stringValue ?? ""
     }
+}
+
+func runScriptAsync(_ source: String) {
+    DispatchQueue.global(qos: .userInitiated).async { runScript(source) }
 }
 
 func notify(_ text: String) {
@@ -87,7 +100,7 @@ func notify(_ text: String) {
 
 func gotoMailbox(_ expr: String) -> () -> Void {
     return {
-        runAppleScript("""
+        runScriptAsync("""
         tell application "Mail"
             activate
             set selected mailboxes of message viewer 1 to {\(expr)}
@@ -173,7 +186,7 @@ func refreshMailboxes(then: (() -> Void)? = nil) {
     if fetchingMailboxes { return }
     fetchingMailboxes = true
     DispatchQueue.global(qos: .userInitiated).async {
-        let list = parseMailboxes(runAppleScriptCapturing(listScript))
+        let list = parseMailboxes(runScript(listScript))
         DispatchQueue.main.async {
             fetchingMailboxes = false
             if !list.isEmpty { mailboxCache = list }
@@ -416,38 +429,55 @@ func mailAXApp() -> AXUIElement? {
     return app
 }
 
-/// Mail's message list in its main window.
+var cachedList: AXUIElement?   // owned by selectionQueue
+
+/// Mail's message list in its main window. Cached while it stays in that window.
 func messageList() -> AXUIElement? {
     guard let app = mailAXApp(),
           let win = axElement(app, kAXMainWindowAttribute) ?? axElement(app, kAXFocusedWindowAttribute)
     else { return nil }
+    if let t = cachedList, let w = axElement(t, kAXWindowAttribute), CFEqual(w, win) { return t }
     func find(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
         if axString(e, "AXIdentifier") == "Mail.messageList" { return e }
         guard depth < 16 else { return nil }
         for k in axChildren(e) { if let f = find(k, depth + 1) { return f } }
         return nil
     }
-    return find(win, 0)
+    cachedList = find(win, 0)
+    return cachedList
 }
 
 func axRows(_ table: AXUIElement, _ attr: String) -> [AXUIElement] {
     (axValue(table, attr) as? [AXUIElement]) ?? []
 }
 
-/// The text in a row: sender, subject, date, mailbox…
-func rowFields(_ row: AXUIElement) -> [String] {
-    var out: [String] = []
+/// A row's labelled cells. Mail names them Mail.messageList.cell.view.addressLabel,
+/// …subjectLabel, …dateLabel; a collapsed conversation also has a disclosureButton.
+struct RowInfo { var sender = "", subject = "", date = "", conversation = false
+    var key: String { [sender, subject, date].joined(separator: "\u{1F}") }
+}
+
+func rowInfo(_ row: AXUIElement) -> RowInfo {
+    var info = RowInfo()
+    let prefix = "Mail.messageList.cell.view."
     func walk(_ e: AXUIElement, _ depth: Int) {
-        if let v = axValue(e, kAXValueAttribute) as? String, !v.isEmpty { out.append(v) }
+        let id = axString(e, "AXIdentifier")
+        if id.hasPrefix(prefix) {
+            let text = axValue(e, kAXValueAttribute) as? String ?? ""
+            switch id.dropFirst(prefix.count) {
+            case "addressLabel": info.sender = text
+            case "subjectLabel": info.subject = text
+            case "dateLabel": info.date = text
+            case "disclosureButton": info.conversation = true
+            default: break
+            }
+        }
         guard depth < 6 else { return }
         for k in axChildren(e) { walk(k, depth + 1) }
     }
     walk(row, 0)
-    return out
+    return info
 }
-
-/// Identifies a row: sender, subject and date.
-func rowKey(_ row: AXUIElement) -> String { rowFields(row).prefix(3).joined(separator: "\u{1F}") }
 
 /// Call on selectionQueue.
 func publishChecks() {
@@ -465,8 +495,8 @@ func toggleCheck() {
         let rows = axRows(table, "AXSelectedRows")
         guard !rows.isEmpty else { notify("No message selected"); return }
         let picked = rows.map { row -> Check in
-            let f = rowFields(row)
-            return Check(key: f.prefix(3).joined(separator: "\u{1F}"), subject: f.count > 1 ? f[1] : f.first ?? "")
+            let info = rowInfo(row)
+            return Check(key: info.key, subject: info.subject)
         }
         let keys = Set(picked.map(\.key))
         if checks.contains(where: { keys.contains($0.key) }) {
@@ -487,7 +517,7 @@ func clearChecks() {
 func selectChecked() -> Bool {
     guard let table = messageList() else { notify("Can't find Mail's message list."); return false }
     let rows = axRows(table, "AXRows")
-    var keyed = rows.map { (key: rowKey($0), row: $0) }
+    var keyed = rows.map { (key: rowInfo($0).key, row: $0) }
     var want: [AXUIElement] = []
     for c in checks {
         guard let i = keyed.firstIndex(where: { $0.key == c.key }) else { continue }
@@ -509,19 +539,43 @@ func selectChecked() -> Bool {
     return false
 }
 
-/// A key that acts on messages through Mail's own command (`act`). With checks,
-/// the checked rows are highlighted first; `keep` leaves them checked and puts
-/// the highlight back afterwards.
-func messageAction(keep: Bool = false, _ act: @escaping () -> Void) -> () -> Void {
+/// Mail's menu-bar item at `path`, e.g. ["Message", "Flag", "Toggle Flag"].
+func menuItem(_ path: [String]) -> AXUIElement? {
+    guard let app = mailAXApp(), let bar = axElement(app, kAXMenuBarAttribute),
+          let first = path.first else { return nil }
+    var node = axChildren(bar).first { axString($0, kAXTitleAttribute) == first }
+    for t in path.dropFirst() { node = node.flatMap { n in menuItems(n).first { axString($0, kAXTitleAttribute) == t } } }
+    return node
+}
+
+/// Items of the menu under `e` (a menu bar item, or a menu item with a submenu).
+func menuItems(_ e: AXUIElement) -> [AXUIElement] {
+    axChildren(e).flatMap { k in axString(k, kAXRoleAttribute) == "AXMenu" ? axChildren(k) : [] }
+}
+
+/// Presses a menu item. AXPress returns after Mail has run the command, so
+/// nothing has to wait and guess.
+func press(_ item: AXUIElement?) -> Bool {
+    guard let item, (axValue(item, kAXEnabledAttribute) as? Bool) != false else { return false }
+    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+}
+
+/// A key that acts on messages. Nothing checked: `key` presses Mail's shortcut.
+/// With checks: highlight the checked rows, then press `menu` (falling back to
+/// `key`). `keep` leaves them checked and puts the highlight back afterwards.
+func messageAction(menu: [String], keep: Bool = false, _ key: @escaping () -> Void) -> () -> Void {
     return {
-        guard checking else { act(); return }
+        guard checking else { key(); return }
         selectionQueue.async {
             let table = messageList()
             let before = table.map { axRows($0, "AXSelectedRows") } ?? []
             guard selectChecked() else { return }
-            DispatchQueue.main.sync(execute: act)
+            if !press(menuItem(menu)) {
+                NSLog("GmailKeys: no menu item \(menu.joined(separator: " > ")), sending the shortcut")
+                DispatchQueue.main.sync(execute: key)
+                if keep { Thread.sleep(forTimeInterval: 0.2) }   // the shortcut is asynchronous
+            }
             if keep {
-                Thread.sleep(forTimeInterval: 0.2)
                 if let table, !before.isEmpty {
                     AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, before as CFArray)
                 }
@@ -533,9 +587,8 @@ func messageAction(keep: Bool = false, _ act: @escaping () -> Void) -> () -> Voi
     }
 }
 
-/// I / U: Gmail's mark read / mark unread (Mail's menu item only toggles).
-func setRead(_ read: Bool) {
-    runAppleScript("""
+func setReadByScript(_ read: Bool) {
+    runScript("""
         tell application "Mail"
           set ms to selected messages of message viewer 1
           repeat with i from 1 to count of ms
@@ -545,14 +598,39 @@ func setRead(_ read: Bool) {
         """)
 }
 
+/// I / U: Gmail's mark read / mark unread. Mail's menu item only toggles, and its
+/// title ("Mark as Read" / "Mark as Unread") says which way. That's trusted only
+/// for one plain message nobody re-highlighted; anything else goes by script.
+func markRead(_ read: Bool) -> () -> Void {
+    return {
+        selectionQueue.async {
+            let table = messageList()
+            let before = table.map { axRows($0, "AXSelectedRows") } ?? []
+            if checking {
+                guard selectChecked() else { return }
+                setReadByScript(read)
+                if let table, !before.isEmpty {
+                    AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, before as CFArray)
+                }
+                return
+            }
+            if before.count == 1, !rowInfo(before[0]).conversation, let message = menuItem(["Message"]) {
+                let titles = menuItems(message)
+                let want = read ? "Mark as Read" : "Mark as Unread"
+                let other = read ? "Mark as Unread" : "Mark as Read"
+                if let item = titles.first(where: { axString($0, kAXTitleAttribute) == want }), press(item) { return }
+                if titles.contains(where: { axString($0, kAXTitleAttribute) == other }) { return }   // already done
+            }
+            setReadByScript(read)
+        }
+    }
+}
+
 /// Presses Message › Move to › account › … › mailbox in Mail's menu bar.
 func pressMoveMenu(_ mb: Mailbox) -> Bool {
     guard let app = mailAXApp(), let bar = axElement(app, kAXMenuBarAttribute) else { return false }
     func title(_ e: AXUIElement) -> String { axString(e, kAXTitleAttribute) }
-    /// Items of the menu under `e` (a menu bar item or a menu item with a submenu).
-    func items(_ e: AXUIElement) -> [AXUIElement] {
-        axChildren(e).flatMap { k in axString(k, kAXRoleAttribute) == "AXMenu" ? axChildren(k) : [] }
-    }
+    let items = menuItems
     func child(_ e: AXUIElement, _ t: String) -> AXUIElement? {
         items(e).first { title($0).caseInsensitiveCompare(t) == .orderedSame }
     }
@@ -697,16 +775,16 @@ let keymap: [String: () -> Void] = [
     "j": { send(Key.down) },
     "k": { send(Key.up) },
     "x": { toggleCheck() },                                  // Check / uncheck
-    "e": messageAction { send(Key.a, [.maskControl, .maskCommand]) },   // Archive
-    "#": messageAction { send(Key.delete) },                            // Delete
-    "!": messageAction { send(Key.j, [.maskShift, .maskCommand]) },     // Move to Junk
+    "e": messageAction(menu: ["Message", "Archive"]) { send(Key.a, [.maskControl, .maskCommand]) },
+    "#": messageAction(menu: ["Edit", "Delete"]) { send(Key.delete) },
+    "!": messageAction(menu: ["Message", "Move to Junk"]) { send(Key.j, [.maskShift, .maskCommand]) },
     "r": { send(Key.r, .maskCommand) },                      // Reply
     "a": { send(Key.r, [.maskShift, .maskCommand]) },        // Reply All
     "f": { send(Key.f, [.maskShift, .maskCommand]) },        // Forward
     "c": { send(Key.n, .maskCommand) },                      // New Message
-    "s": messageAction(keep: true) { send(Key.l, [.maskShift, .maskCommand]) },   // Toggle Flag
-    "I": messageAction(keep: true) { setRead(true) },        // Mark read
-    "U": messageAction(keep: true) { setRead(false) },       // Mark unread
+    "s": messageAction(menu: ["Message", "Flag", "Toggle Flag"], keep: true) { send(Key.l, [.maskShift, .maskCommand]) },
+    "I": markRead(true),
+    "U": markRead(false),
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
     "z": { send(Key.z, .maskCommand) },                      // Undo
     "v": { openMovePicker(checkedOnly: checking) },
@@ -1105,6 +1183,9 @@ func startEventTap() -> Bool {
 
 if AXIsProcessTrusted() && startEventTap() {
     NSLog("GmailKeys: running")
+    // Warm up: the first Apple Event to Mail costs ~100 ms, and the mailbox list
+    // makes the first v instant. Skipped if Mail isn't open (it would launch it).
+    if !NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).isEmpty { refreshMailboxes() }
 } else {
     NSLog("GmailKeys: no Accessibility permission, showing setup")
     setup = SetupController()
