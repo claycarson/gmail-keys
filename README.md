@@ -1,0 +1,102 @@
+# Gmail Keys for Apple Mail
+
+Gmail-style single-key shortcuts (`j`, `k`, `e`, `r`, `g i`…) in Apple Mail on macOS.
+
+It is one small Swift file that runs in the background. It acts only when Mail is the frontmost app, you're not in a compose window, and the cursor isn't in a text field. Every other keystroke passes through untouched. There is no app, no menu bar icon, and no Mail plug-in.
+
+## Shortcuts
+
+| Key | Action |
+|---|---|
+| `j` / `k` | Next / previous message |
+| `e` | Archive |
+| `#` | Delete |
+| `!` | Move to Junk |
+| `r` | Reply |
+| `a` | Reply all |
+| `f` | Forward |
+| `c` | New message |
+| `s` | Flag |
+| `I` / `U` | Toggle read / unread |
+| `/` | Search |
+| `z` | Undo |
+| `v` | Move to mailbox (shows a list to pick from) |
+| `?` | Show this list in Mail |
+| `g` then `i` | Go to Inbox |
+| `g` then `t` | Go to Sent |
+| `g` then `d` | Go to Drafts |
+| `g` then `j` | Go to Junk |
+| `g` then `#` | Go to Trash |
+| `⌃⌥⌘G` | Turn Gmail keys on / off (works in any app) |
+
+Most keys press Mail's own menu shortcut for you, so `e` is Mail's Archive (`⌃⌘A`), `r` is Reply (`⌘R`) and so on. If you've changed those shortcuts in System Settings, the matching key here stops working.
+
+## Install
+
+You need the Xcode Command Line Tools for the Swift compiler. If you're not sure you have them, run this and follow the prompt:
+
+```sh
+xcode-select --install
+```
+
+Then:
+
+```sh
+git clone https://github.com/claycarson/gmail-keys.git
+cd gmail-keys
+./install.sh
+```
+
+The script builds the helper, installs it in `~/Library/Application Support/GmailKeys/`, and starts it now and at every login. Then it opens the Accessibility settings, where you need to do two things by hand:
+
+1. **Allow Accessibility.** In System Settings › Privacy & Security › Accessibility, turn on **gmailkeys**. If it isn't in the list, click **+**, press `⌘⇧G`, paste `~/Library/Application Support/GmailKeys/gmailkeys`, and click Open. The helper picks up the permission within about 10 seconds. You don't need to restart anything.
+2. **Allow it to control Mail.** The first time you press `v` or `g` in Mail, macOS asks whether it can control Mail. Click OK. Those two keys use AppleScript, and the rest don't need this permission.
+
+To check it works, open Mail, click a message in the list, and press `?`.
+
+## Updating
+
+```sh
+cd gmail-keys
+git pull
+./install.sh
+```
+
+**After every reinstall, re-add the Accessibility entry.** Each build counts as a new program to macOS, so the old entry stops working even though its switch still looks on. Select **gmailkeys**, click **−**, then click **+** and add it again (step 1 above).
+
+## Uninstall
+
+```sh
+./install.sh uninstall
+```
+
+Then remove **gmailkeys** from System Settings › Privacy & Security › Accessibility.
+
+## Troubleshooting
+
+**Nothing happens.** Check the log:
+
+```sh
+tail /tmp/gmailkeys.log
+```
+
+- `running` means it's working. Make sure Mail is frontmost and the focus is on the message list, not in the search field. Press `⌃⌥⌘G` in case you turned it off.
+- `no Accessibility permission yet` means step 1 isn't done, or this is a reinstall and the old entry has gone stale. Remove the entry and add it again.
+
+**`v` or `g` does nothing.** You may have declined the "control Mail" prompt. Turn it back on in System Settings › Privacy & Security › Automation, under **gmailkeys** › Mail.
+
+**Restart the helper by hand:**
+
+```sh
+launchctl kickstart -k gui/$(id -u)/local.gmailkeys
+```
+
+## How it works
+
+`GmailKeys.swift` installs a keyboard event tap, which is why it needs Accessibility. For each key that has a binding, it asks the Accessibility API what's focused. If Mail isn't frontmost, the focus is in a text field, or the window has a Send button (a compose window), it lets the key through. Otherwise it swallows the key and either presses Mail's shortcut or runs a short AppleScript (`v`, `g`, `?`).
+
+The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
