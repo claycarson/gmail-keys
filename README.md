@@ -17,8 +17,8 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `f` | Forward |
 | `c` | New message |
 | `s` | Flag |
-| `x` | Check a message, then `j` / `k` to move on and `x` again to check more. `e`, `#`, `!`, `v`, `s`, `I` / `U` then act on the checked messages. `x` on a checked one unchecks it; `Esc` clears all |
-| `I` / `U` | Toggle read / unread |
+| `x` | Check a message (see [Checking messages](#checking-messages-x)) |
+| `I` / `U` | Mark read / mark unread |
 | `/` | Search |
 | `z` | Undo |
 | `v` | Move to mailbox: type to filter, ↑↓ to choose, Return to move, Esc to cancel. Recent destinations come first |
@@ -31,6 +31,19 @@ It is one small Swift file that runs in the background. It acts only when Mail i
 | `⌃⌥⌘G` | Turn Gmail keys on / off (works in any app) |
 
 Most keys press Mail's own menu shortcut for you, so `e` is Mail's Archive (`⌃⌘A`), `r` is Reply (`⌘R`) and so on. If you've changed those shortcuts in System Settings, the matching key here stops working.
+
+## Checking messages (`x`)
+
+This is what `x` is meant to do. If it does something else, that's a bug.
+
+- `x` checks the highlighted message. A conversation is one checked row, and actions apply to the whole conversation. `x` on a checked message unchecks it.
+- If you've highlighted several messages with shift-click or ⌘-click and nothing is checked yet, `x` checks all of them.
+- A panel at the bottom center of Mail's window lists the checked subjects. It stays put when you switch to another window or app.
+- Checks live only in the panel. Mail's blue highlight is just the message you're on, so `j` / `k` and clicking move it without touching the checks.
+- `e`, `#`, `!`, `v`, `s`, `I` and `U` act on the checked messages only. With nothing checked, they act on what Mail has highlighted.
+- After `e`, `#`, `!` or `v`, the checks clear and Mail moves on to the next message. After `s`, `I` or `U`, the checks stay.
+- `Esc` clears the checks, and so does any `g` navigation.
+- If a checked message isn't in the list on screen (you've switched mailboxes, say), nothing happens and a notification says why.
 
 ## Install
 
@@ -57,7 +70,7 @@ This builds an app called **Gmail Keys for Mail**, puts it in the Applications f
 - **Let Gmail Keys see your keystrokes.** Click **Open System Settings**. macOS shows its own dialog: click **Open System Settings** there too. Under **Privacy & Security**, open **Device Control and Data Access** (called **Accessibility** on older macOS), and turn on **Gmail Keys for Mail**. macOS asks for your password or Touch ID.
   - Don't use the **Accessibility** item near the top of the Settings sidebar. That page is for vision and hearing features.
   - If Gmail Keys for Mail isn't in the list, click **+** below it and choose **Gmail Keys for Mail** from the Applications folder in your home folder. You can also click **Show App in Finder** in the setup window and drag the app into the list.
-- **Let Gmail Keys control Mail.** Click **Allow Control of Mail**, then **Allow** in the dialog. This opens Mail if it isn't running. Only `v` and `g` need this.
+- **Let Gmail Keys control Mail.** Click **Allow Control of Mail**, then **Allow** in the dialog. This opens Mail if it isn't running. Only `v`, `g`, `I` and `U` need this.
 
 **4. Click Start Gmail Keys.** Open Mail, click a message in the list, and press `?` to see every shortcut.
 
@@ -111,7 +124,7 @@ tail /tmp/gmailkeys.log
 
 The `v` picker is a native panel. It reads every mailbox name in a few bulk Apple Events (about a third of a second for 160 mailboxes), caches the list, and refreshes it in the background each time it opens, so new mailboxes appear on the next `v`.
 
-`x` keeps its own checked list instead of changing Mail's selection, so `j` / `k` stay ordinary arrow keys. A panel at the bottom center of Mail's window lists the checked subjects (a conversation counts as one row) and hides when another app is in front. An action first selects exactly the checked messages and reads Mail's selection back; if they don't match, it does nothing and says so.
+`x` keeps its own checked list instead of changing Mail's selection, so `j` / `k` stay ordinary arrow keys. To act on checked messages, it highlights exactly those rows in Mail's message list through Accessibility, confirms the highlight, then uses Mail's own command (Archive, Delete, Move to…). It goes through Mail's commands rather than AppleScript because, for Gmail accounts, AppleScript sees every message as its All Mail copy: a scripted move only adds a label and leaves the message in the Inbox. `v` presses the matching item in Mail's Message › Move to menu for the same reason.
 
 The keys it sends use US keyboard positions. On other layouts, check the shortcuts before relying on them.
 

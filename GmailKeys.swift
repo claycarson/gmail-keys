@@ -4,7 +4,7 @@
 //
 //   j / k  next / previous      e  archive      #  delete      !  junk
 //   r reply   a reply all   f forward   c new message   s flag
-//   I / U  toggle read/unread   /  search   z  undo   v  move to mailbox   ?  help
+//   I / U  mark read / unread   /  search   z  undo   v  move to mailbox   ?  help
 //   g i / g t / g d / g j / g #   go to Inbox / Sent / Drafts / Junk / Trash
 //   ⌃⌥⌘G   turn Gmail keys on/off (works from any app)
 
@@ -109,7 +109,7 @@ tell application "Mail"
         "r reply    a reply all    f forward" & return & ¬
         "c new message    s flag" & return & ¬
         "x check a message, then j / k to move on (esc clears)" & return & ¬
-        "I / U read / unread    / search    z undo" & return & ¬
+        "I mark read    U mark unread    / search    z undo" & return & ¬
         "v move to mailbox (type to filter)" & return & ¬
         "g i / t / d / j / #   Inbox / Sent / Drafts / Junk / Trash" & return & return & ¬
         "⌃⌥⌘G   on / off" buttons {"OK"} default button 1 with title "Gmail Keys"
@@ -151,29 +151,6 @@ tell application "Mail"
     return out
 end tell
 """
-
-/// `msgs` is "selection" or an AppleScript list of message references.
-func moveScript(_ msgs: String) -> String { """
-on run argv
-    set acc to item 1 of argv
-    set idx to (item 2 of argv) as integer
-    set expected to item 3 of argv
-    tell application "Mail"
-        set msgs to \(msgs)
-        if msgs is {} then return "none"
-        if acc is "" then
-            set dest to mailbox idx
-        else
-            set dest to mailbox idx of account acc
-        end if
-        if name of dest is not expected then return "stale"
-        repeat with m in msgs
-            move m to dest
-        end repeat
-        return "ok"
-    end tell
-end run
-""" }
 
 var mailboxCache: [Mailbox] = []
 var fetchingMailboxes = false
@@ -226,7 +203,7 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
     let status = NSTextField(labelWithString: "")
     var shown: [Mailbox] = []
     var committing = false
-    var refs: [String] = []   // checked messages to move; empty = Mail's selection
+    var movesChecked = false   // move the checked messages instead of Mail's highlight
 
     var isOpen: Bool { panel.isVisible }
 
@@ -337,20 +314,18 @@ final class MovePicker: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         committing = true
         recentMailboxes = [mb.key] + recentMailboxes.filter { $0 != mb.key }
         close(returnToMail: true)
-        let msgs = refs.isEmpty ? "selection" : "{" + refs.joined(separator: ", ") + "}"
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = runAppleScriptCapturing(moveScript(msgs), args: [mb.account, String(mb.index), mb.name])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let checkedOnly = movesChecked
+        selectionQueue.async {
+            if checkedOnly {
+                guard selectChecked() else { return }
+                checks = []
+                publishChecks()
+            }
+            // Mail's own Move to menu: on Gmail a scripted move only adds a label.
+            let ok = pressMoveMenu(mb)
+            if !ok { NSLog("GmailKeys: no Move to menu item for \(mb.key)") }
             DispatchQueue.main.async {
-                switch result {
-                case "ok": break
-                case "none": notify("No message selected")
-                case "stale":
-                    refreshMailboxes()
-                    notify("Mailboxes changed. Press v again.")
-                default:
-                    notify("Couldn't move the message")
-                }
+                if !ok { notify("Couldn't find \(mb.path) in Mail's Move to menu.") }
             }
         }
     }
@@ -417,98 +392,185 @@ var picker: MovePicker?
 // MARK: - x: check messages, Gmail style
 //
 // Gmail Keys keeps the checked list itself and shows it in a panel over Mail's
-// window; Mail's own selection is left alone, so j / k stay plain arrow keys.
-// An action (e # ! v s I U) first selects exactly the checked messages, reads
-// the selection back, and runs only if it matches.
+// window. Mail's highlight is left alone, so j / k stay plain arrow keys.
+//
+// An action on checked messages highlights exactly those rows through
+// Accessibility (Mail's message list is the table "Mail.messageList"), checks
+// the highlight, then uses Mail's own command. Two things that don't work, so
+// don't go back to them: AppleScript `set selected messages` highlights the
+// wrong rows in All Inboxes, and AppleScript actions see every Gmail message
+// as its All Mail copy, so a scripted move or archive only adds a label.
 
-/// One checked row. A collapsed conversation is several messages.
-struct Check { let refs: [String]; let subject: String }
+/// One checked row of Mail's list. A conversation is one row.
+struct Check { let key: String; let subject: String }
 
 let selectionQueue = DispatchQueue(label: "gmailkeys.selection")   // owns `checks`
 var checks: [Check] = []
 var checking = false           // main-thread mirror of !checks.isEmpty
 
-// `message id` is also a property name in Mail's dictionary, so references
-// are rebuilt with the raw class code to compile unambiguously.
-let refPattern = try! NSRegularExpression(
-    pattern: #"message id (\d+) of (mailbox "(?:[^"\\]|\\.)*"(?: of account id "[^"]+")?)"#)
+func mailAXApp() -> AXUIElement? {
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID)
+        .first?.processIdentifier else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    return app
+}
 
-func readSelection() -> [String] {
-    let out = runAppleScriptCapturing(
-        "tell application \"Mail\" to return selected messages of message viewer 1", sourceForm: true)
-    let ns = out as NSString
-    return refPattern.matches(in: out, range: NSRange(location: 0, length: ns.length)).map {
-        "«class mssg» id \(ns.substring(with: $0.range(at: 1))) of \(ns.substring(with: $0.range(at: 2)))"
+/// Mail's message list in its main window.
+func messageList() -> AXUIElement? {
+    guard let app = mailAXApp(),
+          let win = axElement(app, kAXMainWindowAttribute) ?? axElement(app, kAXFocusedWindowAttribute)
+    else { return nil }
+    func find(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
+        if axString(e, "AXIdentifier") == "Mail.messageList" { return e }
+        guard depth < 16 else { return nil }
+        for k in axChildren(e) { if let f = find(k, depth + 1) { return f } }
+        return nil
     }
+    return find(win, 0)
 }
 
-func setSelection(_ refs: [String]) {
-    guard !refs.isEmpty else { return }
-    _ = runAppleScriptCapturing(
-        "tell application \"Mail\" to set selected messages of message viewer 1 to {\(refs.joined(separator: ", "))}")
+func axRows(_ table: AXUIElement, _ attr: String) -> [AXUIElement] {
+    (axValue(table, attr) as? [AXUIElement]) ?? []
 }
 
-/// Subject of the first message in `refs`. Blocks.
-func fetchSubject(_ refs: [String]) -> String {
-    guard let first = refs.first else { return "" }
-    return runAppleScriptCapturing("tell application \"Mail\" to return subject of \(first)")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+/// The text in a row: sender, subject, date, mailbox…
+func rowFields(_ row: AXUIElement) -> [String] {
+    var out: [String] = []
+    func walk(_ e: AXUIElement, _ depth: Int) {
+        if let v = axValue(e, kAXValueAttribute) as? String, !v.isEmpty { out.append(v) }
+        guard depth < 6 else { return }
+        for k in axChildren(e) { walk(k, depth + 1) }
+    }
+    walk(row, 0)
+    return out
 }
+
+/// Identifies a row: sender, subject and date.
+func rowKey(_ row: AXUIElement) -> String { rowFields(row).prefix(3).joined(separator: "\u{1F}") }
 
 /// Call on selectionQueue.
 func publishChecks() {
-    let list = checks.map { c -> String in
-        let s = c.subject.isEmpty ? "(no subject)" : c.subject
-        return c.refs.count > 1 ? "\(s)  (\(c.refs.count))" : s
-    }
+    let list = checks.map { $0.subject.isEmpty ? "(no subject)" : $0.subject }
     DispatchQueue.main.async {
         checking = !list.isEmpty
         if list.isEmpty { checkHUD.hide() } else { checkHUD.show(list) }
     }
 }
 
-/// x: check the selected row, or uncheck it if it's already checked.
+/// x: check the highlighted row(s), or uncheck if already checked.
 func toggleCheck() {
     selectionQueue.async {
-        let sel = readSelection()
-        guard !sel.isEmpty else { return }
-        let selSet = Set(sel)
-        if let i = checks.firstIndex(where: { !selSet.isDisjoint(with: $0.refs) }) {
-            checks.remove(at: i)
+        guard let table = messageList() else { notify("Can't find Mail's message list."); return }
+        let rows = axRows(table, "AXSelectedRows")
+        guard !rows.isEmpty else { notify("No message selected"); return }
+        let picked = rows.map { row -> Check in
+            let f = rowFields(row)
+            return Check(key: f.prefix(3).joined(separator: "\u{1F}"), subject: f.count > 1 ? f[1] : f.first ?? "")
+        }
+        let keys = Set(picked.map(\.key))
+        if checks.contains(where: { keys.contains($0.key) }) {
+            checks.removeAll { keys.contains($0.key) }
         } else {
-            checks.append(Check(refs: sel, subject: fetchSubject(sel)))
+            checks += picked
         }
         publishChecks()
     }
 }
 
-/// Runs `action` on the checked messages. `keep` leaves them checked (flag, read/unread).
-func onChecked(keep: Bool = false, _ action: @escaping () -> Void) -> () -> Void {
+func clearChecks() {
+    selectionQueue.async { checks = []; publishChecks() }
+}
+
+/// Highlights exactly the checked rows in Mail and confirms it. Call on selectionQueue.
+@discardableResult
+func selectChecked() -> Bool {
+    guard let table = messageList() else { notify("Can't find Mail's message list."); return false }
+    let rows = axRows(table, "AXRows")
+    var keyed = rows.map { (key: rowKey($0), row: $0) }
+    var want: [AXUIElement] = []
+    for c in checks {
+        guard let i = keyed.firstIndex(where: { $0.key == c.key }) else { continue }
+        want.append(keyed.remove(at: i).row)
+    }
+    guard want.count == checks.count else {
+        let missing = checks.count - want.count
+        notify("\(missing) checked message\(missing == 1 ? " isn't" : "s aren't") in this list, so nothing was done.")
+        return false
+    }
+    AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, want as CFArray)
+    for _ in 0..<5 {
+        let got = axRows(table, "AXSelectedRows")
+        if got.count == want.count && want.allSatisfy({ w in got.contains { CFEqual($0, w) } }) { return true }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    NSLog("GmailKeys: highlight didn't match the checked rows")
+    notify("Couldn't highlight the checked messages, so nothing was done.")
+    return false
+}
+
+/// A key that acts on messages through Mail's own command (`act`). With checks,
+/// the checked rows are highlighted first; `keep` leaves them checked and puts
+/// the highlight back afterwards.
+func messageAction(keep: Bool = false, _ act: @escaping () -> Void) -> () -> Void {
     return {
-        guard checking else { action(); return }
+        guard checking else { act(); return }
         selectionQueue.async {
-            let want = checks.flatMap { $0.refs }
-            setSelection(want)
-            var got: [String] = []
-            for _ in 0..<5 {   // Mail can take a moment to apply a new selection
-                got = readSelection()
-                if Set(got) == Set(want) { break }
-                Thread.sleep(forTimeInterval: 0.1)
+            let table = messageList()
+            let before = table.map { axRows($0, "AXSelectedRows") } ?? []
+            guard selectChecked() else { return }
+            DispatchQueue.main.sync(execute: act)
+            if keep {
+                Thread.sleep(forTimeInterval: 0.2)
+                if let table, !before.isEmpty {
+                    AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, before as CFArray)
+                }
+            } else {
+                checks = []
+                publishChecks()
             }
-            guard Set(got) == Set(want) else {
-                // Never act on the wrong messages.
-                NSLog("GmailKeys: couldn't select the checked messages\n  wanted: \(want)\n  got: \(got)")
-                notify("Couldn't select the checked messages, so nothing was done.")
-                return
-            }
-            if !keep { checks = []; publishChecks() }
-            DispatchQueue.main.async(execute: action)
         }
     }
 }
 
-func clearChecks() {
-    selectionQueue.async { checks = []; publishChecks() }
+/// I / U: Gmail's mark read / mark unread (Mail's menu item only toggles).
+func setRead(_ read: Bool) {
+    runAppleScript("""
+        tell application "Mail"
+          set ms to selected messages of message viewer 1
+          repeat with i from 1 to count of ms
+            set read status of (item i of ms) to \(read)
+          end repeat
+        end tell
+        """)
+}
+
+/// Presses Message › Move to › account › … › mailbox in Mail's menu bar.
+func pressMoveMenu(_ mb: Mailbox) -> Bool {
+    guard let app = mailAXApp(), let bar = axElement(app, kAXMenuBarAttribute) else { return false }
+    func title(_ e: AXUIElement) -> String { axString(e, kAXTitleAttribute) }
+    /// Items of the menu under `e` (a menu bar item or a menu item with a submenu).
+    func items(_ e: AXUIElement) -> [AXUIElement] {
+        axChildren(e).flatMap { k in axString(k, kAXRoleAttribute) == "AXMenu" ? axChildren(k) : [] }
+    }
+    func child(_ e: AXUIElement, _ t: String) -> AXUIElement? {
+        items(e).first { title($0).caseInsensitiveCompare(t) == .orderedSame }
+    }
+    func search(_ e: AXUIElement, _ t: String, _ depth: Int) -> AXUIElement? {
+        for i in items(e) {
+            if title(i).caseInsensitiveCompare(t) == .orderedSame && items(i).isEmpty { return i }
+            if depth < 6, let f = search(i, t, depth + 1) { return f }
+        }
+        return nil
+    }
+    guard let message = axChildren(bar).first(where: { title($0) == "Message" }),
+          let moveTo = child(message, "Move to") else { return false }
+    let root = child(moveTo, mb.accountLabel) ?? (mb.account.isEmpty ? moveTo : nil)
+    guard let root else { return false }
+    var node: AXUIElement? = root
+    for part in mb.path.split(separator: "/").map(String.init) { node = node.flatMap { child($0, part) } }
+    guard let target = node ?? search(root, mb.name, 0) else { return false }
+    return AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
 }
 
 /// Bottom-center of Mail's window: how many are checked and their subjects.
@@ -555,15 +617,6 @@ final class CheckHUD {
             stack.bottomAnchor.constraint(equalTo: fx.bottomAnchor),
         ])
         panel.contentView = fx
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, !self.subjects.isEmpty else { return }
-            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == mailBundleID {
-                self.place(); self.panel.orderFrontRegardless()
-            } else {
-                self.panel.orderOut(nil)
-            }
-        }
     }
 
     func row(_ s: String, _ font: NSFont, _ color: NSColor = .labelColor) -> NSTextField {
@@ -590,21 +643,19 @@ final class CheckHUD {
         stack.setCustomSpacing(8, after: stack.arrangedSubviews.last!)
         stack.addArrangedSubview(hints)
         place()
-        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == mailBundleID {
-            panel.orderFrontRegardless()
-        }
+        panel.orderFrontRegardless()
         if follow == nil {   // keep up if the Mail window is moved or resized
             follow = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.place() }
         }
     }
 
-    /// Mail's focused window in Cocoa screen coordinates.
+    /// Mail's main (viewer) window in Cocoa screen coordinates.
     func mailWindowFrame() -> NSRect? {
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: mailBundleID).first?.processIdentifier
         else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
-        guard let win = axElement(app, kAXFocusedWindowAttribute) ?? axElement(app, kAXMainWindowAttribute),
+        guard let win = axElement(app, kAXMainWindowAttribute) ?? axElement(app, kAXFocusedWindowAttribute),
               let pv = axValue(win, kAXPositionAttribute), let sv = axValue(win, kAXSizeAttribute)
         else { return nil }
         var pos = CGPoint.zero, size = CGSize.zero
@@ -634,9 +685,9 @@ final class CheckHUD {
 
 let checkHUD = CheckHUD()
 
-func openMovePicker(refs: [String] = []) {
+func openMovePicker(checkedOnly: Bool = false) {
     if picker == nil { picker = MovePicker() }
-    picker?.refs = refs
+    picker?.movesChecked = checkedOnly
     picker?.open()
 }
 
@@ -646,28 +697,19 @@ let keymap: [String: () -> Void] = [
     "j": { send(Key.down) },
     "k": { send(Key.up) },
     "x": { toggleCheck() },                                  // Check / uncheck
-    "e": onChecked { send(Key.a, [.maskControl, .maskCommand]) },   // Archive
-    "#": onChecked { send(Key.delete) },                            // Delete
-    "!": onChecked { send(Key.j, [.maskShift, .maskCommand]) },     // Move to Junk
+    "e": messageAction { send(Key.a, [.maskControl, .maskCommand]) },   // Archive
+    "#": messageAction { send(Key.delete) },                            // Delete
+    "!": messageAction { send(Key.j, [.maskShift, .maskCommand]) },     // Move to Junk
     "r": { send(Key.r, .maskCommand) },                      // Reply
     "a": { send(Key.r, [.maskShift, .maskCommand]) },        // Reply All
     "f": { send(Key.f, [.maskShift, .maskCommand]) },        // Forward
     "c": { send(Key.n, .maskCommand) },                      // New Message
-    "s": onChecked(keep: true) { send(Key.l, [.maskShift, .maskCommand]) },   // Flag
-    "I": onChecked(keep: true) { send(Key.u, [.maskShift, .maskCommand]) },   // Read/unread toggle
-    "U": onChecked(keep: true) { send(Key.u, [.maskShift, .maskCommand]) },
+    "s": messageAction(keep: true) { send(Key.l, [.maskShift, .maskCommand]) },   // Toggle Flag
+    "I": messageAction(keep: true) { setRead(true) },        // Mark read
+    "U": messageAction(keep: true) { setRead(false) },       // Mark unread
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
     "z": { send(Key.z, .maskCommand) },                      // Undo
-    "v": {
-        guard checking else { openMovePicker(); return }
-        // Moves the checked messages by reference; Mail's selection isn't involved.
-        selectionQueue.async {
-            let refs = checks.flatMap { $0.refs }
-            checks = []
-            publishChecks()
-            DispatchQueue.main.async { openMovePicker(refs: refs) }
-        }
-    },
+    "v": { openMovePicker(checkedOnly: checking) },
     "?": { runAppleScript(helpScript) },
 ]
 

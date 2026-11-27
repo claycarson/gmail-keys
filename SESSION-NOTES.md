@@ -16,20 +16,20 @@
   - It polls every 1.5 s, and each step ticks to ✓ Done once granted.
   - The Start button calls `execv`s itself to restart into run mode.
   - Closing the window before Accessibility is granted exits 0, so launchd leaves the app stopped.
-- `x` checks messages, Gmail style. Redesigned after Clay's screen recording on 2026-11-27 showed the first version (which kept checked + cursor as Mail's selection and rewrote it on every j/k) skipping rows and dropping the checked highlight.
-  - Now Mail's selection is never touched until an action. `checks: [Check]` (refs + subject) lives on `selectionQueue`; `j`/`k` are plain arrows.
-  - `x` reads the selection: if it overlaps a checked row, uncheck it; otherwise add it as one row. A collapsed conversation returns several refs (Gmail copies in `[Gmail]/All Mail`), so a row is a group of refs.
-  - `onChecked`: set selection to all checked refs, read back, act only if the sets match (otherwise notify, do nothing). `s`, `I`, `U` keep the checks.
-  - `v` with checks bypasses the selection: the picker gets `refs`, and `moveScript(_:)` moves that list directly. Reason: on 2026-11-27 every selection-based action logged "couldn't select the checked messages" (setting a different selection didn't read back equal). `onChecked` now retries the readback 5×0.1 s and logs wanted/got, so check `/tmp/gmailkeys.log` for what Mail returns. If it still fails, do e/#/s/I/U by reference too (delete m, flagged status, read status; archive is the hard one).
-  - Esc and `g` navigation clear. Clicks no longer clear, and the tap is keyDown only again.
-  - `CheckHUD`: non-activating panel at the bottom center of Mail's focused window (AX position/size, re-placed every 0.5 s), "N checked", up to 5 subjects then "+ N more", hint line; hides when another app activates. Corners come from `NSVisualEffectView.maskImage` (a stretchable rounded rect), which also shapes the window shadow; a layer cornerRadius left square shadow corners.
+- `x` checks messages, Gmail style. The agreed behavior is the README's "Checking messages" section (Clay's answers, 2026-11-27), which is the spec.
+  - Checks live on `selectionQueue` as `Check(key, subject)`. The key is a row's first three text fields (sender, subject, date) from Mail's message table (`AXIdentifier` "Mail.messageList").
+  - An action on checks calls `selectChecked()`. That sets the table's `AXSelectedRows` to the matching rows and confirms them, then sends Mail's own shortcut. Keys that keep the checks (`s`/`I`/`U`) put the old highlight back afterwards.
+  - `v` presses Message › Move to › account › path in Mail's menu bar (`pressMoveMenu`), with or without checks.
+  - `I`/`U` set `read status` on Mail's selection by AppleScript. That's a per-message property, so it works for Gmail.
+- CheckHUD: non-activating panel at the bottom center of Mail's main window, re-placed every 0.5 s, never hidden on app switch (Clay's call). Rounded corners and shadow come from `NSVisualEffectView.maskImage`.
 - Opening the app from Finder runs `launchctl kickstart -k gui/<uid>/local.gmailkeys` and exits, so only one copy ever runs. If it's already running, reopening it shows a "running" notification.
 - The README covers a step-by-step install that matches the setup window, plus updating, uninstall and troubleshooting.
 - The machine-setup repo (`~/Documents/Repositories/macintosh`) clones the repo and runs `install.sh` from its `setup.sh`, and its README points at the setup window. Both are pushed.
 
 ## What's next
 
-- Hand-test the redesigned `x`: `x`, `j`, `x`, `e` should archive exactly the two checked rows. Untested: selecting a DIFFERENT set of messages by script (only the same-selection round-trip was verified), so watch for the "Couldn't select" notification.
+- Clay hand-tests the AX-based build (installed 2026-11-27): `x`, `j`, `x`, then `e` should archive exactly the two checked rows; same for `v` into a mailbox, which must leave the Inbox. Also try `v` with nothing checked.
+- Untested: collapsed conversations in the AX table, and checked rows that have scrolled out of view. `AXRows` should include off-screen rows, but that hasn't been checked.
 - Run the full new-user flow once and watch the setup window end to end. It has never been seen on screen, because the permission was already granted on the dev Mac.
   ```
   ~/Documents/Repositories/gmail-keys/install.sh uninstall
@@ -62,7 +62,8 @@ None. The leftover lowercase `gmailkeys` entry can only be removed by hand, beca
 
 - **How `x` refers to messages.** `osascript -ss` returns `message id N of mailbox "…" of account id "…"`. Compiling that text back FAILS with "Expected “:”, etc. but found number (-2741)", because `message id` is also a property in Mail's dictionary. `refPattern` rebuilds each reference as `«class mssg» id N of …`.
 - **Actions apply to the checked messages only (Gmail behavior)**, even though the current message is highlighted too. Clay had accepted acting on everything selected; this is safer, especially for `#`, and the HUD count shows exactly what an action will hit.
-- **Why not System Events or Accessibility for selection.** System Events couldn't see Mail's windows from the shell (-1719), and Mail's `selected messages` property can be both read and set.
+- **Gmail defeats AppleScript actions.** Mail reports every Gmail message, INBOX ones included, as `message id N of mailbox "[Gmail]/All Mail"`. A scripted `move` only adds a label (four Inbox messages got a Storage label this way on 2026-11-27 and stayed in the Inbox), and a scripted archive does nothing. So actions go through Mail's own menu commands.
+- **AppleScript `set selected messages` is unreliable.** Setting {93276, 91878} read back as {91914, 91878}, and restoring {93276} gave {91878}. Setting `AXSelectedRows` on the message table worked exactly and restored exactly, and Mail's scripting then reported the same messages. That's why selection goes through Accessibility.
 - **An app bundle, not a bare executable.** For a bare executable, the Accessibility entry kept the cdhash of the *first* build even after removing it with − and re-adding it with +. `tccutil` can't reset it either, because there's no bundle ID. A bundle with a certificate-based designated requirement (identifier plus certificate leaf) keeps its grant across rebuilds and renames, which is how the rename kept working without re-granting.
 - **Ask a child process, not `AXIsProcessTrusted()`.** That call caches its answer for the life of the process, so the setup window spawns `<exe> --check-trust` each time it polls.
 - **A setup window instead of exit-and-retry.** The old loop (exit 1 and let launchd relaunch every 10 s) re-showed the system prompt over and over, and gave no guidance about where to click.
