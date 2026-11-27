@@ -560,13 +560,19 @@ func press(_ item: AXUIElement?) -> Bool {
     return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
 }
 
-/// A key that acts on messages. Nothing checked: `key` presses Mail's shortcut.
-/// With checks: highlight the checked rows, then press `menu` (falling back to
-/// `key`). `keep` leaves them checked and puts the highlight back afterwards.
+/// A key that acts on messages by pressing Mail's menu item `menu`, falling back
+/// to `key` (its shortcut). Menu first because a posted shortcut can be taken by
+/// another app's global hotkey: 1Password grabbed ⇧⌘L (Toggle Flag), 2026-11-27.
+/// With checks, the checked rows are highlighted first; `keep` leaves them
+/// checked and puts the highlight back afterwards.
 func messageAction(menu: [String], keep: Bool = false, _ key: @escaping () -> Void) -> () -> Void {
     return {
-        guard checking else { key(); return }
+        let withChecks = checking
         selectionQueue.async {
+            guard withChecks else {
+                if !press(menuItem(menu)) { DispatchQueue.main.async(execute: key) }
+                return
+            }
             let table = messageList()
             let before = table.map { axRows($0, "AXSelectedRows") } ?? []
             guard selectChecked() else { return }
@@ -585,6 +591,23 @@ func messageAction(menu: [String], keep: Bool = false, _ key: @escaping () -> Vo
             }
         }
     }
+}
+
+/// Fallback for s: never sends ⇧⌘L (see messageAction). Gmail's rule: flag all
+/// unless all are flagged already.
+func toggleFlagByScript() {
+    runScript("""
+        tell application "Mail"
+          set ms to selected messages of message viewer 1
+          set target to false
+          repeat with i from 1 to count of ms
+            if flagged status of (item i of ms) is false then set target to true
+          end repeat
+          repeat with i from 1 to count of ms
+            set flagged status of (item i of ms) to target
+          end repeat
+        end tell
+        """)
 }
 
 func setReadByScript(_ read: Bool) {
@@ -782,7 +805,7 @@ let keymap: [String: () -> Void] = [
     "a": { send(Key.r, [.maskShift, .maskCommand]) },        // Reply All
     "f": { send(Key.f, [.maskShift, .maskCommand]) },        // Forward
     "c": { send(Key.n, .maskCommand) },                      // New Message
-    "s": messageAction(menu: ["Message", "Flag", "Toggle Flag"], keep: true) { send(Key.l, [.maskShift, .maskCommand]) },
+    "s": messageAction(menu: ["Message", "Flag", "Toggle Flag"], keep: true) { toggleFlagByScript() },
     "I": markRead(true),
     "U": markRead(false),
     "/": { send(Key.f, [.maskAlternate, .maskCommand]) },    // Mailbox search
