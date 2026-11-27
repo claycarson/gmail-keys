@@ -39,6 +39,7 @@
   ```
 - On the dev Mac, remove the stale lowercase `gmailkeys` row (and any `GmailKeys` row) from Privacy & Security › Device Control and Data Access with **−**.
 - Untested: the ad-hoc-signed path, meaning a Mac without an Apple Development or Developer ID certificate. There, `install.sh` resets the Accessibility grant on every update.
+- Install without Terminal: planned in `docs/DISTRIBUTION-PLAN.md` (notarized download, SMAppService login item, status window with Uninstall). Waits on Clay joining the paid Apple Developer Program.
 - Possible later: support keyboard layouts other than US (the keys it sends use ANSI virtual key codes).
 
 ## Current blockers
